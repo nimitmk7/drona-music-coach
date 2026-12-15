@@ -1,0 +1,783 @@
+/**
+ * Classical Computer Vision Optical Music Recognition (OMR) Engine
+ * Operates directly on RGBA ImageData (from <canvas> or raw pixel buffers).
+ */
+
+import { staffStepToMidi, midiToNoteName, KEY_SIGNATURES } from './musicTheory.js';
+
+/**
+ * Convert RGBA pixel buffer to grayscale Float32/Uint8 array.
+ */
+export function toGrayscale(data, width, height) {
+  const gray = new Uint8Array(width * height);
+  for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+    // Rec. 601 luma
+    gray[i] = Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
+  }
+  return gray;
+}
+
+/**
+ * Adaptive local binarization using Bradley-Roth integral image.
+ * Returns Uint8Array where 1 = ink (dark), 0 = paper (light).
+ */
+export function adaptiveThreshold(gray, width, height, thresholdRatio = 0.14) {
+  const w1 = width + 1;
+  const integral = new Float64Array(w1 * (height + 1));
+
+  for (let y = 0; y < height; y++) {
+    let rowSum = 0;
+    const rowOff = y * width;
+    const intRow = (y + 1) * w1;
+    const prevRow = y * w1;
+    for (let x = 0; x < width; x++) {
+      rowSum += gray[rowOff + x];
+      integral[intRow + x + 1] = integral[prevRow + x + 1] + rowSum;
+    }
+  }
+
+  const win = Math.max(15, Math.min(61, Math.round(Math.min(width, height) / 18) | 1));
+  const half = win >> 1;
+  const binary = new Uint8Array(width * height);
+
+  // Also compute global darkness floor so clean synthetic/scanned pages binarize sharply
+  let minVal = 255;
+  let maxVal = 0;
+  for (let i = 0; i < gray.length; i++) {
+    if (gray[i] < minVal) minVal = gray[i];
+    if (gray[i] > maxVal) maxVal = gray[i];
+  }
+  const hardWhiteCutoff = Math.min(235, maxVal - Math.max(18, (maxVal - minVal) * 0.12));
+
+  for (let y = 0; y < height; y++) {
+    const y1 = Math.max(0, y - half);
+    const y2 = Math.min(height - 1, y + half);
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const val = gray[rowOff + x];
+      if (val >= hardWhiteCutoff) {
+        binary[rowOff + x] = 0;
+        continue;
+      }
+      const x1 = Math.max(0, x - half);
+      const x2 = Math.min(width - 1, x + half);
+      const area = (x2 - x1 + 1) * (y2 - y1 + 1);
+      const sum =
+        integral[(y2 + 1) * w1 + (x2 + 1)] -
+        integral[y1 * w1 + (x2 + 1)] -
+        integral[(y2 + 1) * w1 + x1] +
+        integral[y1 * w1 + x1];
+      const localMean = sum / area;
+      binary[rowOff + x] = val < localMean * (1 - thresholdRatio) || val < minVal + (maxVal - minVal) * 0.32 ? 1 : 0;
+    }
+  }
+  return binary;
+}
+
+/**
+ * Detect 5-line musical staves using horizontal long-run projection profiles.
+ */
+export function detectStaves(binary, width, height) {
+  const minRunLen = Math.max(24, Math.floor(width * 0.12));
+  const rowLongPixels = new Int32Array(height);
+  const rowMinX = new Int32Array(height).fill(width);
+  const rowMaxX = new Int32Array(height).fill(0);
+
+  for (let y = 0; y < height; y++) {
+    const off = y * width;
+    let runStart = -1;
+    let gap = 0;
+    const maxGap = Math.max(2, Math.floor(width * 0.004));
+    for (let x = 0; x < width; x++) {
+      if (binary[off + x]) {
+        if (runStart < 0) runStart = x;
+        gap = 0;
+      } else if (runStart >= 0) {
+        gap++;
+        if (gap > maxGap) {
+          const runEnd = x - gap;
+          const runLen = runEnd - runStart + 1;
+          if (runLen >= minRunLen) {
+            rowLongPixels[y] += runLen;
+            if (runStart < rowMinX[y]) rowMinX[y] = runStart;
+            if (runEnd > rowMaxX[y]) rowMaxX[y] = runEnd;
+          }
+          runStart = -1;
+          gap = 0;
+        }
+      }
+    }
+    if (runStart >= 0) {
+      const runEnd = width - 1 - gap;
+      const runLen = runEnd - runStart + 1;
+      if (runLen >= minRunLen) {
+        rowLongPixels[y] += runLen;
+        if (runStart < rowMinX[y]) rowMinX[y] = runStart;
+        if (runEnd > rowMaxX[y]) rowMaxX[y] = runEnd;
+      }
+    }
+  }
+
+  let maxProj = 0;
+  for (let y = 0; y < height; y++) {
+    if (rowLongPixels[y] > maxProj) maxProj = rowLongPixels[y];
+  }
+  if (maxProj < width * 0.2) return [];
+
+  const lineThresh = Math.max(width * 0.22, maxProj * 0.42);
+  const rawLines = [];
+  let inBand = false;
+  let bandStart = 0;
+  let bandMinX = width;
+  let bandMaxX = 0;
+
+  for (let y = 0; y <= height; y++) {
+    const active = y < height && rowLongPixels[y] >= lineThresh;
+    if (active && !inBand) {
+      inBand = true;
+      bandStart = y;
+      bandMinX = rowMinX[y];
+      bandMaxX = rowMaxX[y];
+    } else if (active && inBand) {
+      if (rowMinX[y] < bandMinX) bandMinX = rowMinX[y];
+      if (rowMaxX[y] > bandMaxX) bandMaxX = rowMaxX[y];
+    } else if (!active && inBand) {
+      inBand = false;
+      const bandEnd = y - 1;
+      const thickness = bandEnd - bandStart + 1;
+      if (thickness <= Math.max(8, height * 0.02)) {
+        rawLines.push({
+          y: (bandStart + bandEnd) / 2,
+          yTop: bandStart,
+          yBottom: bandEnd,
+          thickness,
+          xStart: bandMinX,
+          xEnd: bandMaxX,
+        });
+      }
+    }
+  }
+
+  // Group raw lines into 5-line staves with consistent spacing
+  const staves = [];
+  let i = 0;
+  while (i + 4 < rawLines.length) {
+    const group = rawLines.slice(i, i + 5);
+    const spacings = [];
+    for (let k = 0; k < 4; k++) spacings.push(group[k + 1].y - group[k].y);
+    const avgSpace = spacings.reduce((a, b) => a + b, 0) / 4;
+    const consistent =
+      avgSpace >= 5 &&
+      avgSpace <= height * 0.14 &&
+      spacings.every((sp) => Math.abs(sp - avgSpace) <= Math.max(2.2, avgSpace * 0.26));
+
+    if (consistent) {
+      const avgThick = group.reduce((a, l) => a + l.thickness, 0) / 5;
+      const xStart = Math.min(...group.map((l) => l.xStart));
+      const xEnd = Math.max(...group.map((l) => l.xEnd));
+      staves.push({
+        lines: group,
+        topLineY: group[0].y,
+        bottomLineY: group[4].y,
+        staffSpace: avgSpace,
+        lineThickness: Math.max(1, avgThick),
+        xStart,
+        xEnd,
+      });
+      i += 5;
+    } else {
+      i += 1;
+    }
+  }
+
+  return staves;
+}
+
+/**
+ * Remove horizontal staff lines while preserving vertical strokes and noteheads crossing them.
+ */
+export function removeStaffLines(binary, width, height, staves) {
+  const out = new Uint8Array(binary);
+  for (const staff of staves) {
+    const maxLineH = Math.max(2, Math.round(staff.lineThickness) + 1);
+    const maxOffset = Math.max(1, Math.ceil(staff.lineThickness * 0.65));
+    const x0 = Math.max(0, staff.xStart - 2);
+    const x1 = Math.min(width - 1, staff.xEnd + 2);
+
+    // Collect the 5 staff line Ys plus up to 3 ledger line Ys above and below
+    const lineYs = staff.lines.map((l) => l.y);
+    for (let k = 1; k <= 3; k++) {
+      lineYs.push(staff.topLineY - k * staff.staffSpace);
+      lineYs.push(staff.bottomLineY + k * staff.staffSpace);
+    }
+
+    for (const rawY of lineYs) {
+      const yCenter = Math.round(rawY);
+      if (yCenter < 0 || yCenter >= height) continue;
+      for (let x = x0; x <= x1; x++) {
+        // Find contiguous vertical ink run intersecting rawY
+        let probeY = -1;
+        for (let dy = -maxOffset; dy <= maxOffset; dy++) {
+          const yy = yCenter + dy;
+          if (yy >= 0 && yy < height && binary[yy * width + x]) {
+            probeY = yy;
+            break;
+          }
+        }
+        if (probeY < 0) continue;
+        let top = probeY;
+        while (top > 0 && binary[(top - 1) * width + x]) top--;
+        let bot = probeY;
+        while (bot < height - 1 && binary[(bot + 1) * width + x]) bot++;
+        const runH = bot - top + 1;
+        if (runH <= maxLineH && top >= rawY - maxOffset - 0.6 && bot <= rawY + maxOffset + 0.6) {
+          for (let yy = top; yy <= bot; yy++) {
+            out[yy * width + x] = 0;
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Connected components labeling (4-connected) inside a bounding box.
+ */
+function findComponents(mask, width, height, x0, y0, x1, y1, targetVal = 1) {
+  const visited = new Uint8Array(width * height);
+  const comps = [];
+  const stack = [];
+
+  for (let y = y0; y <= y1; y++) {
+    const rowOff = y * width;
+    for (let x = x0; x <= x1; x++) {
+      const idx = rowOff + x;
+      if (mask[idx] !== targetVal || visited[idx]) continue;
+
+      let minX = x, maxX = x, minY = y, maxY = y;
+      let count = 0;
+      let sumX = 0, sumY = 0;
+      let touchesBorder = false;
+
+      visited[idx] = 1;
+      stack.push(idx);
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        const cy = (cur / width) | 0;
+        const cx = cur - cy * width;
+        count++;
+        sumX += cx;
+        sumY += cy;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+        if (cx <= x0 || cx >= x1 || cy <= y0 || cy >= y1) touchesBorder = true;
+
+        // 4-neighbors
+        if (cx > x0) {
+          const n = cur - 1;
+          if (!visited[n] && mask[n] === targetVal) { visited[n] = 1; stack.push(n); }
+        }
+        if (cx < x1) {
+          const n = cur + 1;
+          if (!visited[n] && mask[n] === targetVal) { visited[n] = 1; stack.push(n); }
+        }
+        if (cy > y0) {
+          const n = cur - width;
+          if (!visited[n] && mask[n] === targetVal) { visited[n] = 1; stack.push(n); }
+        }
+        if (cy < y1) {
+          const n = cur + width;
+          if (!visited[n] && mask[n] === targetVal) { visited[n] = 1; stack.push(n); }
+        }
+      }
+
+      comps.push({
+        minX, maxX, minY, maxY,
+        w: maxX - minX + 1,
+        h: maxY - minY + 1,
+        cx: sumX / count,
+        cy: sumY / count,
+        area: count,
+        touchesBorder,
+      });
+    }
+  }
+  return comps;
+}
+
+/**
+ * Estimate where the left header (clef, key signature, time signature) ends on a staff.
+ */
+function estimateHeaderEndX(noStaff, width, height, staff) {
+  const s = staff.staffSpace;
+  const searchStart = Math.max(0, Math.floor(staff.xStart));
+  const searchEnd = Math.min(width - 1, Math.floor(staff.xStart + s * 11));
+  const y0 = Math.max(0, Math.floor(staff.topLineY - s * 2.5));
+  const y1 = Math.min(height - 1, Math.ceil(staff.bottomLineY + s * 2.5));
+
+  // Find tall clef symbol near the left start of the staff
+  const comps = findComponents(noStaff, width, height, searchStart, y0, searchEnd, y1, 1);
+  let headerEnd = staff.xStart + s * 2.4;
+
+  // Clef is typically a tall symbol (>= 3.0 * s height) within first 5*s of xStart
+  for (const c of comps) {
+    if (c.minX < staff.xStart + s * 5.2 && c.h >= s * 2.8 && c.w >= s * 0.8) {
+      headerEnd = Math.max(headerEnd, c.maxX + s * 0.45);
+    }
+  }
+
+  // Also check for time signature digits right after clef (stacked vertically around top-half & bottom-half)
+  const timeSigZoneEnd = headerEnd + s * 3.8;
+  const headerComps = comps
+    .filter((c) => c.minX >= headerEnd - s * 0.3 && c.maxX <= timeSigZoneEnd && c.h >= s * 1.4 && c.h <= s * 2.6 && c.w >= s * 0.65 && c.w <= s * 2.1)
+    .sort((a, b) => a.minX - b.minX);
+
+  // If two vertically stacked symbols share similar X (like 4/4 or 3/4 time signature)
+  for (let i = 0; i < headerComps.length; i++) {
+    for (let j = i + 1; j < headerComps.length; j++) {
+      const a = headerComps[i];
+      const b = headerComps[j];
+      if (Math.abs(a.cx - b.cx) < s * 0.8 && Math.abs(a.cy - b.cy) > s * 1.3 && Math.abs(a.cy - b.cy) < s * 3.0) {
+        headerEnd = Math.max(headerEnd, Math.max(a.maxX, b.maxX) + s * 0.45);
+      }
+    }
+  }
+
+  // Also skip key signature sharps/flats directly between clef and time signature
+  for (const c of comps) {
+    if (c.minX < headerEnd && c.maxX > headerEnd - s * 0.3 && c.maxX < staff.xStart + s * 7.5 && c.h >= s * 1.3) {
+      headerEnd = Math.max(headerEnd, c.maxX + s * 0.35);
+    }
+  }
+
+  return Math.min(staff.xEnd - s * 2, Math.max(staff.xStart + s * 2.0, headerEnd));
+}
+
+/**
+ * Check if a notehead has a vertical stem and optional beam/flag.
+ */
+function inspectStemAndBeam(noStaff, width, height, note, staff) {
+  const s = staff.staffSpace;
+  const checkStemSide = (dir) => {
+    // dir = -1 (up, right side of notehead) or +1 (down, left side of notehead)
+    const xMin = Math.max(0, Math.floor(dir < 0 ? note.cx + note.w * 0.15 : note.cx - note.w * 0.68));
+    const xMax = Math.min(width - 1, Math.ceil(dir < 0 ? note.cx + note.w * 0.68 : note.cx - note.w * 0.15));
+    const minStemLen = Math.round(s * 1.75);
+    const maxStemSearch = Math.round(s * 4.5);
+
+    let bestLen = 0;
+    let bestX = -1;
+    let bestTipY = note.cy;
+
+    for (let x = xMin; x <= xMax; x++) {
+      let contiguous = 0;
+      let maxContig = 0;
+      let tipY = note.cy;
+      let misses = 0;
+      for (let step = Math.round(s * 0.35); step <= maxStemSearch; step++) {
+        const y = Math.round(note.cy + dir * step);
+        if (y < 0 || y >= height) break;
+        // Check x and +-1 neighbor for slight stem slant/anti-aliasing
+        const hit =
+          noStaff[y * width + x] ||
+          (x > 0 && noStaff[y * width + x - 1]) ||
+          (x < width - 1 && noStaff[y * width + x + 1]);
+        if (hit) {
+          contiguous++;
+          misses = 0;
+          if (contiguous > maxContig) {
+            maxContig = contiguous;
+            tipY = y;
+          }
+        } else {
+          misses++;
+          if (misses > Math.max(2, Math.round(staff.lineThickness * 1.5))) break;
+        }
+      }
+      if (maxContig > bestLen) {
+        bestLen = maxContig;
+        bestX = x;
+        bestTipY = tipY;
+      }
+    }
+
+    if (bestLen < minStemLen) return null;
+
+    // Inspect stem tip for beam or flag
+    const beamBand = Math.max(3, Math.round(s * 0.55));
+    let beamSpanLeft = 0;
+    let beamSpanRight = 0;
+    for (let dx = 2; dx <= Math.round(s * 2.2); dx++) {
+      let colDark = 0;
+      const rx = bestX + dx;
+      if (rx < width) {
+        for (let dy = -beamBand; dy <= beamBand; dy++) {
+          const yy = bestTipY + dy;
+          if (yy >= 0 && yy < height && noStaff[yy * width + rx]) colDark++;
+        }
+        if (colDark >= Math.max(2, Math.round(s * 0.22))) beamSpanRight++;
+        else if (beamSpanRight > 0) break;
+      }
+    }
+    for (let dx = 2; dx <= Math.round(s * 2.2); dx++) {
+      let colDark = 0;
+      const lx = bestX - dx;
+      if (lx >= 0) {
+        for (let dy = -beamBand; dy <= beamBand; dy++) {
+          const yy = bestTipY + dy;
+          if (yy >= 0 && yy < height && noStaff[yy * width + lx]) colDark++;
+        }
+        if (colDark >= Math.max(2, Math.round(s * 0.22))) beamSpanLeft++;
+        else if (beamSpanLeft > 0) break;
+      }
+    }
+
+    const hasBeamOrFlag = beamSpanLeft >= s * 0.65 || beamSpanRight >= s * 0.65;
+    return { dir, stemX: bestX, stemTipY: bestTipY, stemLen: bestLen, hasBeamOrFlag };
+  };
+
+  const up = checkStemSide(-1);
+  const down = checkStemSide(1);
+  if (up && down) return up.stemLen >= down.stemLen ? up : down;
+  return up || down;
+}
+
+/**
+ * Check for a sharp (#) or flat (b) accidental directly to the left of a notehead.
+ */
+function detectAccidentalLeft(noStaff, width, height, note, staff, customMinX) {
+  const s = staff.staffSpace;
+  const x0 = Math.max(0, customMinX !== undefined ? customMinX : Math.floor(note.minX - s * 1.65));
+  const x1 = Math.max(0, Math.floor(note.minX - s * 0.25));
+  const y0 = Math.max(0, Math.floor(note.cy - s * 1.55));
+  const y1 = Math.min(height - 1, Math.ceil(note.cy + s * 1.55));
+  if (x1 <= x0 + 2) return 0;
+
+  const comps = findComponents(noStaff, width, height, x0, y0, x1, y1, 1);
+  for (const c of comps) {
+    if (c.touchesBorder) continue; // barlines or stems extending outside the accidental box
+    if (c.w >= s * 0.42 && c.w <= s * 1.3 && c.h >= s * 1.2 && c.h <= s * 2.6) {
+      const topReach = note.cy - c.minY;
+      const botReach = c.maxY - note.cy;
+      if (topReach > botReach * 1.55 && topReach >= s * 0.85) {
+        return -1; // flat
+      }
+      if (Math.abs(topReach - botReach) <= s * 0.5 && c.w >= s * 0.55 && c.area / (c.w * c.h) < 0.6) {
+        return 1; // sharp
+      }
+    }
+  }
+  return 0;
+}
+
+/**
+ * Main OMR analysis entry point.
+ * @param {ImageData|{data: Uint8ClampedArray|Uint8Array, width: number, height: number}} imageData
+ * @param {{ clef?: 'treble'|'bass', keySig?: string, timeSig?: [number,number] }} options
+ */
+export function analyzeSheetMusicImage(imageData, options = {}) {
+  const { width, height, data } = imageData;
+  const clef = options.clef || 'treble';
+  const keySig = options.keySig || 'C';
+  const timeSig = options.timeSig || [4, 4];
+  const preferFlat = (KEY_SIGNATURES[keySig] || KEY_SIGNATURES.C).preferFlat;
+
+  const gray = toGrayscale(data, width, height);
+  const binary = adaptiveThreshold(gray, width, height);
+  const staves = detectStaves(binary, width, height);
+
+  if (staves.length === 0) {
+    return {
+      success: false,
+      error: 'No 5-line musical staves were detected. Ensure the photo is well-lit, upright, and shows full horizontal staff lines.',
+      staves: [],
+      notes: [],
+      rawDetections: [],
+    };
+  }
+
+  const noStaff = removeStaffLines(binary, width, height, staves);
+  const rawDetections = [];
+
+  for (let staffIdx = 0; staffIdx < staves.length; staffIdx++) {
+    const staff = staves[staffIdx];
+    const s = staff.staffSpace;
+    const headerEndX = estimateHeaderEndX(noStaff, width, height, staff);
+    staff.headerEndX = headerEndX;
+
+    const roiX0 = Math.max(0, Math.floor(headerEndX));
+    const roiX1 = Math.min(width - 1, Math.ceil(staff.xEnd - s * 0.2));
+    const roiY0 = Math.max(0, Math.floor(staff.topLineY - s * 3.2));
+    const roiY1 = Math.min(height - 1, Math.ceil(staff.bottomLineY + s * 3.2));
+
+    // 1. FILLED NOTEHEADS: horizontal run-length filter strips thin stems & barlines and long beams!
+    const hFiltered = new Uint8Array(width * height);
+    const minHRun = Math.max(3, Math.floor(s * 0.52));
+    const maxHRun = Math.ceil(s * 2.35);
+
+    for (let y = roiY0; y <= roiY1; y++) {
+      const off = y * width;
+      let runStart = -1;
+      for (let x = roiX0; x <= roiX1 + 1; x++) {
+        const dark = x <= roiX1 && noStaff[off + x] === 1;
+        if (dark && runStart < 0) {
+          runStart = x;
+        } else if (!dark && runStart >= 0) {
+          const len = x - runStart;
+          if (len >= minHRun && len <= maxHRun) {
+            for (let rx = runStart; rx < x; rx++) hFiltered[off + rx] = 1;
+          }
+          runStart = -1;
+        }
+      }
+    }
+
+    // Also strip very thin horizontal ledger-line remnants by requiring local vertical thickness >= 0.42 * s
+    const noteMask = new Uint8Array(width * height);
+    const minVRun = Math.max(3, Math.floor(s * 0.42));
+    for (let x = roiX0; x <= roiX1; x++) {
+      let runStart = -1;
+      for (let y = roiY0; y <= roiY1 + 1; y++) {
+        const dark = y <= roiY1 && hFiltered[y * width + x] === 1;
+        if (dark && runStart < 0) {
+          runStart = y;
+        } else if (!dark && runStart >= 0) {
+          const len = y - runStart;
+          if (len >= minVRun) {
+            for (let ry = runStart; ry < y; ry++) noteMask[ry * width + x] = 1;
+          }
+          runStart = -1;
+        }
+      }
+    }
+
+    const filledComps = findComponents(noteMask, width, height, roiX0, roiY0, roiX1, roiY1, 1);
+    const staffCandidates = [];
+
+    for (const c of filledComps) {
+      const aspect = c.w / c.h;
+      const fillRatio = c.area / (c.w * c.h);
+      if (
+        c.w >= s * 0.62 && c.w <= s * 2.1 &&
+        c.h >= s * 0.55 && c.h <= s * 1.55 &&
+        aspect >= 0.65 && aspect <= 2.3 &&
+        fillRatio >= 0.48
+      ) {
+        staffCandidates.push({
+          ...c,
+          isHollow: false,
+          staffIdx,
+        });
+      }
+    }
+
+        // 2. HOLLOW NOTEHEADS (half & whole notes): find enclosed white holes surrounded by dark rings
+        const whiteComps = findComponents(noStaff, width, height, roiX0, roiY0, roiX1, roiY1, 0);
+        const pad = Math.max(2, Math.ceil(s * 0.5));
+        const hasInk = (xFrom, xTo, yFrom, yTo) => {
+          for (let yy = Math.max(roiY0, yFrom); yy <= Math.min(roiY1, yTo); yy++) {
+            for (let xx = Math.max(roiX0, xFrom); xx <= Math.min(roiX1, xTo); xx++) {
+              if (noStaff[yy * width + xx]) return true;
+            }
+          }
+          return false;
+        };
+
+        // Collect enclosed small white pockets (including half-moons when a staff/ledger line bisects a hollow note)
+        const enclosedHoles = whiteComps.filter(
+          (hole) =>
+            !hole.touchesBorder &&
+            hole.w >= s * 0.28 &&
+            hole.w <= s * 1.45 &&
+            hole.h >= s * 0.14 &&
+            hole.h <= s * 1.05
+        );
+
+        // Merge vertically adjacent half-moon pockets belonging to a single bisected hollow notehead
+        const usedHole = new Uint8Array(enclosedHoles.length);
+        const mergedHoles = [];
+        for (let a = 0; a < enclosedHoles.length; a++) {
+          if (usedHole[a]) continue;
+          const ha = enclosedHoles[a];
+          let partnerIdx = -1;
+          for (let b = a + 1; b < enclosedHoles.length; b++) {
+            if (usedHole[b]) continue;
+            const hb = enclosedHoles[b];
+            const dx = Math.abs(ha.cx - hb.cx);
+            const vGap = Math.max(hb.minY - ha.maxY, ha.minY - hb.maxY);
+            const combinedH = Math.max(ha.maxY, hb.maxY) - Math.min(ha.minY, hb.minY) + 1;
+            if (dx <= s * 0.42 && vGap >= 0 && vGap <= Math.max(4, s * 0.35) && combinedH <= s * 1.15) {
+              partnerIdx = b;
+              break;
+            }
+          }
+          if (partnerIdx >= 0) {
+            const hb = enclosedHoles[partnerIdx];
+            usedHole[a] = 1;
+            usedHole[partnerIdx] = 1;
+            const minX = Math.min(ha.minX, hb.minX);
+            const maxX = Math.max(ha.maxX, hb.maxX);
+            const minY = Math.min(ha.minY, hb.minY);
+            const maxY = Math.max(ha.maxY, hb.maxY);
+            mergedHoles.push({
+              minX, maxX, minY, maxY,
+              w: maxX - minX + 1,
+              h: maxY - minY + 1,
+              cx: (minX + maxX) / 2,
+              cy: (minY + maxY) / 2,
+            });
+          } else {
+            usedHole[a] = 1;
+            mergedHoles.push(ha);
+          }
+        }
+
+        for (const hole of mergedHoles) {
+          const aspect = hole.w / hole.h;
+          if (
+            hole.w >= s * 0.3 && hole.w <= s * 1.45 &&
+            hole.h >= s * 0.25 && hole.h <= s * 1.05 &&
+            aspect >= 0.65 && aspect <= 2.7
+          ) {
+            const topOk = hasInk(hole.minX, hole.maxX, hole.minY - pad, hole.minY - 1);
+            const botOk = hasInk(hole.minX, hole.maxX, hole.maxY + 1, hole.maxY + pad);
+            const leftOk = hasInk(hole.minX - pad, hole.minX - 1, hole.minY, hole.maxY);
+            const rightOk = hasInk(hole.maxX + 1, hole.maxX + pad, hole.minY, hole.maxY);
+
+            if (topOk && botOk && leftOk && rightOk) {
+              const estW = Math.min(s * 1.7, hole.w + s * 0.45);
+              const estH = Math.min(s * 1.2, hole.h + s * 0.42);
+              staffCandidates.push({
+                minX: Math.round(hole.cx - estW / 2),
+                maxX: Math.round(hole.cx + estW / 2),
+                minY: Math.round(hole.cy - estH / 2),
+                maxY: Math.round(hole.cy + estH / 2),
+                w: estW,
+                h: estH,
+                cx: hole.cx,
+                cy: hole.cy,
+                area: estW * estH,
+                isHollow: true,
+                staffIdx,
+              });
+            }
+          }
+        }
+
+        // Deduplicate overlapping detections (prefer hollow if ring center matches)
+        staffCandidates.sort((a, b) => a.cx - b.cx);
+        const deduped = [];
+        for (const cand of staffCandidates) {
+          const existing = deduped.find(
+            (d) => Math.hypot(d.cx - cand.cx, d.cy - cand.cy) < s * 0.65
+          );
+          if (!existing) {
+            deduped.push(cand);
+          } else if (cand.isHollow && !existing.isHollow) {
+            Object.assign(existing, cand);
+          }
+        }
+
+        // Inspect stems, beams, accidentals, and compute pitch for each notehead
+        for (let di = 0; di < deduped.length; di++) {
+          const det = deduped[di];
+          const stem = inspectStemAndBeam(noStaff, width, height, det, staff);
+          // Filter out stray blobs that have neither stem nor hollow ring (unlikely to be real notes)
+          if (!det.isHollow && !stem) continue;
+
+          const prevNote = di > 0 ? deduped[di - 1] : null;
+          const accSearchMinX = prevNote ? Math.max(Math.floor(det.minX - s * 1.65), Math.ceil(prevNote.maxX + s * 0.45)) : Math.floor(det.minX - s * 1.65);
+          const accidental = accSearchMinX < det.minX - s * 0.45
+            ? detectAccidentalLeft(noStaff, width, height, det, staff, accSearchMinX)
+            : 0;
+
+          let durationBeats = 1;
+          if (det.isHollow) {
+            durationBeats = stem ? 2 : 4;
+          } else {
+            durationBeats = stem && stem.hasBeamOrFlag ? 0.5 : 1;
+          }
+
+          const rawStep = (staff.bottomLineY - det.cy) / (s / 2);
+          const step = Math.round(rawStep);
+          const midi = staffStepToMidi(step, clef, keySig, accidental);
+          const name = midiToNoteName(midi, preferFlat);
+
+          rawDetections.push({
+            staffIdx,
+            cx: det.cx,
+            cy: det.cy,
+            minX: det.minX,
+            maxX: det.maxX,
+            minY: det.minY,
+            maxY: det.maxY,
+            w: det.w,
+            h: det.h,
+            isHollow: det.isHollow,
+            hasStem: Boolean(stem),
+            hasBeamOrFlag: Boolean(stem && stem.hasBeamOrFlag),
+            accidental,
+            step,
+            midi,
+            name,
+            durationBeats,
+          });
+        }
+  }
+
+  // Sort detections by staff top-to-bottom, then left-to-right
+  rawDetections.sort((a, b) => {
+    if (a.staffIdx !== b.staffIdx) return a.staffIdx - b.staffIdx;
+    return a.cx - b.cx;
+  });
+
+  // Assign beat timeline (group simultaneous notes within 0.75 * staffSpace into chords)
+  const notes = [];
+  let currentBeat = 0;
+  let i = 0;
+  while (i < rawDetections.length) {
+    const first = rawDetections[i];
+    const s = staves[first.staffIdx].staffSpace;
+    const chordGroup = [first];
+    let j = i + 1;
+    while (
+      j < rawDetections.length &&
+      rawDetections[j].staffIdx === first.staffIdx &&
+      Math.abs(rawDetections[j].cx - first.cx) < s * 0.75
+    ) {
+      chordGroup.push(rawDetections[j]);
+      j++;
+    }
+
+    const chordDuration = Math.min(...chordGroup.map((n) => n.durationBeats));
+    chordGroup.sort((a, b) => a.midi - b.midi);
+    for (const item of chordGroup) {
+      notes.push({
+        id: `omr-${notes.length}`,
+        midi: item.midi,
+        name: item.name,
+        step: item.step,
+        accidental: item.accidental,
+        startBeat: currentBeat,
+        durationBeats: item.durationBeats,
+        measure: Math.floor(currentBeat / timeSig[0]) + 1,
+        beatInMeasure: (currentBeat % timeSig[0]) + 1,
+        bbox: { x: item.minX, y: item.minY, w: item.w, h: item.h, cx: item.cx, cy: item.cy },
+        staffIdx: item.staffIdx,
+      });
+    }
+    currentBeat += chordDuration;
+    i = j;
+  }
+
+  return {
+    success: notes.length > 0,
+    error: notes.length === 0 ? 'Detected musical staves, but no clear noteheads were found. Try a closer, higher-contrast photo or adjust crop.' : null,
+    staves,
+    notes,
+    rawDetections,
+  };
+}

@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Clave — Piano Sheet Music Evaluator</title>
+  <meta name="description" content="Scan a sheet music photo on your iPhone, play your piano or keyboard, and get instant pitch and rhythm feedback in Safari or Chrome." />
+
+  <!-- iOS Safari & Chrome PWA Support (No App Store Needed) -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Clave" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)" />
+
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="app-shell">
+
+    <!-- Header -->
+    <header class="app-header">
+      <div>
+        <div class="brand-row">
+          <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18V5l12-2v13"></path>
+            <circle cx="6" cy="18" r="3"></circle>
+            <circle cx="18" cy="16" r="3"></circle>
+          </svg>
+          <h1>Clave &mdash; Piano Evaluator</h1>
+        </div>
+        <p class="subtitle">Snap sheet music, play your keyboard or piano, and check every note.</p>
+      </div>
+
+      <div class="header-controls">
+        <label for="strictnessSelect">Grading</label>
+        <select id="strictnessSelect" style="width:auto">
+          <option value="relaxed">Relaxed</option>
+          <option value="standard" selected>Standard</option>
+          <option value="strict">Strict</option>
+        </select>
+      </div>
+    </header>
+
+    <!-- iPhone Add-to-Home-Screen Tip (shown only in iOS browser tabs) -->
+    <aside id="iosInstallBanner" class="ios-banner hidden">
+      <div>
+        <strong>Install on iPhone:</strong> Tap <strong>Share</strong> (square with arrow) &rarr; <strong>Add to Home Screen</strong> for full-screen offline use.
+      </div>
+      <button id="dismissIosBanner" class="btn btn-sm btn-ghost" aria-label="Dismiss tip">Got it</button>
+    </aside>
+
+    <!-- Step Navigation -->
+    <nav class="step-nav" aria-label="Workflow steps">
+      <button id="tabStep1" data-step="1" class="step-tab btn-primary">
+        <span class="step-num">1</span> Sheet Photo
+      </button>
+      <span class="step-arrow">&rarr;</span>
+      <button id="tabStep2" data-step="2" class="step-tab btn-ghost">
+        <span class="step-num">2</span> Listen &amp; Play
+      </button>
+      <span class="step-arrow">&rarr;</span>
+      <button id="tabStep3" data-step="3" class="step-tab btn-ghost">
+        <span class="step-num">3</span> Report
+      </button>
+    </nav>
+
+    <!-- ==================== STEP 1: SHEET MUSIC PHOTO ==================== -->
+    <section id="panelStep1" class="section-stack">
+      <div class="grid-main cols-8-4">
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h2>Sheet Music Photo</h2>
+              <p class="subtitle">Take a photo with your iPhone camera or choose from Photos.</p>
+            </div>
+            <div class="row-wrap">
+              <label class="btn btn-primary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                Take Photo
+                <input id="sheetCameraInput" type="file" accept="image/*" capture="environment" class="hidden" />
+              </label>
+              <label class="btn btn-secondary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                Photo Library
+                <input id="sheetFileInput" type="file" accept="image/*" class="hidden" />
+              </label>
+            </div>
+          </div>
+
+          <div class="row-wrap">
+            <span class="muted">Sample sheets:</span>
+            <button data-sample="twinkle" class="sample-btn btn btn-sm btn-ghost">Twinkle Twinkle</button>
+            <button data-sample="ode_to_joy" class="sample-btn btn btn-sm btn-ghost">Ode to Joy</button>
+            <button data-sample="c_major_scale" class="sample-btn btn btn-sm btn-ghost">C Major Scale</button>
+            <button data-sample="minuet_g" class="sample-btn btn btn-sm btn-ghost">Minuet in G</button>
+          </div>
+
+          <div id="photoDropZone" class="dropzone">
+            <div id="photoEmptyState" style="text-align:center;padding:24px">
+              <p style="margin:0 0 4px;font-weight:600">Drop or capture a sheet music photo</p>
+              <p class="muted" style="margin:0">Hold your iPhone parallel to the page in even light for best accuracy.</p>
+            </div>
+            <div id="photoCanvasWrap" class="scroll-x hidden" style="padding:8px">
+              <canvas id="photoOverlayCanvas" class="canvas-fit"></canvas>
+            </div>
+          </div>
+
+          <div class="row-between">
+            <div id="omrStatusText" class="muted">Ready to scan sheet music.</div>
+            <label class="check-label">
+              <input id="toggleOmrOverlay" type="checkbox" checked />
+              Show detection boxes
+            </label>
+          </div>
+        </div>
+
+        <div class="card card-between">
+          <div class="section-stack" style="gap:12px">
+            <div>
+              <h2>Score Settings</h2>
+              <p class="subtitle">Match the clef &amp; key printed on your sheet.</p>
+            </div>
+
+            <div class="grid-2">
+              <label class="field-label">
+                Clef
+                <select id="clefSelect">
+                  <option value="treble" selected>Treble (RH)</option>
+                  <option value="bass">Bass (LH)</option>
+                </select>
+              </label>
+
+              <label class="field-label">
+                Key Signature
+                <select id="keySigSelect">
+                  <option value="C" selected>C Major / A min</option>
+                  <option value="G">G Major (1#)</option>
+                  <option value="D">D Major (2#)</option>
+                  <option value="A">A Major (3#)</option>
+                  <option value="F">F Major (1b)</option>
+                  <option value="Bb">Bb Major (2b)</option>
+                  <option value="Eb">Eb Major (3b)</option>
+                </select>
+              </label>
+
+              <label class="field-label">
+                Time Signature
+                <select id="timeSigSelect">
+                  <option value="4/4" selected>4 / 4</option>
+                  <option value="3/4">3 / 4</option>
+                  <option value="2/4">2 / 4</option>
+                </select>
+              </label>
+
+              <label class="field-label">
+                <span>Ref BPM: <strong id="bpmValue" style="color:var(--fg)">104</strong></span>
+                <input id="bpmSlider" type="range" min="50" max="160" value="104" />
+              </label>
+            </div>
+
+            <button id="rescanBtn" class="btn btn-secondary btn-block">Re-scan Photo</button>
+          </div>
+
+          <div class="section-stack" style="gap:8px;padding-top:10px;border-top:1px solid var(--border)">
+            <button id="playRefScoreBtn" class="btn btn-ghost btn-block">&#9654; Listen to Reference</button>
+            <button id="goToStep2Btn" class="btn btn-primary btn-block">Continue to Listen &amp; Play &rarr;</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <div>
+            <h2>Recognized Notes (<span id="detectedCountBadge">0</span>)</h2>
+            <p class="subtitle">Tap any note to hear it or fix a misread pitch/duration.</p>
+          </div>
+          <button id="addNoteBtn" class="btn btn-sm btn-ghost">+ Add Note</button>
+        </div>
+
+        <div class="well scroll-x">
+          <canvas id="refScoreCanvas" height="150"></canvas>
+        </div>
+
+        <div id="noteEditorBar" class="well row-between hidden">
+          <div class="row-wrap">
+            <span class="muted">Note #<span id="editNoteIdx">1</span>:</span>
+            <strong id="editNoteName" class="mono">C4</strong>
+          </div>
+          <div class="row-wrap">
+            <button id="editPitchDown" class="btn btn-sm btn-ghost">&darr; -1 st</button>
+            <button id="editPitchUp" class="btn btn-sm btn-ghost">&uarr; +1 st</button>
+            <select id="editDurationSelect" style="width:auto">
+              <option value="0.5">Eighth (1/2)</option>
+              <option value="1">Quarter (1)</option>
+              <option value="2">Half (2)</option>
+              <option value="4">Whole (4)</option>
+            </select>
+            <button id="editDeleteNote" class="btn btn-sm btn-danger">Delete</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 2: LISTEN & RECORD AUDIO ==================== -->
+    <section id="panelStep2" class="section-stack hidden">
+      <div class="grid-main cols-7-5">
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h2>Listen via iPhone Microphone</h2>
+              <p class="subtitle">Set your phone on the music stand and play your piano/keyboard.</p>
+            </div>
+            <label class="check-label">
+              <input id="countInCheck" type="checkbox" checked />
+              4-beat count-in
+            </label>
+          </div>
+
+          <div class="well section-stack" style="gap:8px">
+            <div class="row-between">
+              <div class="row-wrap">
+                <span id="recIndicator" class="rec-dot hidden"></span>
+                <span id="recStatusLabel" class="muted">Microphone idle</span>
+              </div>
+              <div class="row-wrap mono" style="font-size:0.82rem">
+                <span id="livePitchReadout" style="color:var(--primary);font-weight:700">Note: &mdash;</span>
+                <span id="recTimerLabel" class="muted">00:00.0</span>
+              </div>
+            </div>
+            <canvas id="liveWaveCanvas" height="86" style="width:100%"></canvas>
+          </div>
+
+          <div class="row-wrap">
+            <button id="recordMicBtn" class="btn btn-primary" style="flex:1;min-width:170px">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              <span id="recordMicBtnText">Start Listening</span>
+            </button>
+            <button id="playRefWhileStep2" class="btn btn-ghost">Hear Reference</button>
+          </div>
+
+          <p id="micErrorMsg" class="error-text hidden"></p>
+        </div>
+
+        <div class="card">
+          <div>
+            <h2>Upload Audio Recording</h2>
+            <p class="subtitle">Pick a Voice Memo (.m4a) or audio file (.wav, .mp3).</p>
+          </div>
+
+          <label id="audioDropZone" class="dropzone dashed">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color:var(--muted)"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            <span style="font-weight:600;font-size:0.86rem">Choose Audio / Voice Memo</span>
+            <span class="muted">Analyzed locally on your iPhone via FFT</span>
+            <input id="audioFileInput" type="file" accept="audio/*" class="hidden" />
+          </label>
+
+          <hr class="divider" />
+          <div style="font-size:0.82rem;font-weight:600">No piano nearby? Test with real synthesized audio:</div>
+          <div class="section-stack" style="gap:8px">
+            <button data-sim="accurate" class="sim-audio-btn btn btn-ghost sim-btn">
+              <span>Simulate Accurate Performance</span>
+              <span class="sim-btn-sub">Clean pitch &amp; steady rhythm via FFT</span>
+            </button>
+            <button data-sim="mistakes" class="sim-audio-btn btn btn-ghost sim-btn">
+              <span>Simulate Performance with Mistakes</span>
+              <span class="sim-btn-sub">Wrong accidental, missed note, dragged phrase &amp; extra note</span>
+            </button>
+            <button data-sim="fast" class="sim-audio-btn btn btn-ghost sim-btn">
+              <span>Simulate Faster Tempo (+20% BPM)</span>
+              <span class="sim-btn-sub">Verifies tempo-adaptive grading</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <div>
+            <h2>Touch Piano Keyboard (C4 &ndash; C6)</h2>
+            <p class="subtitle">Tap keys directly on your iPhone screen (scroll sideways for higher notes).</p>
+          </div>
+          <div class="row-wrap">
+            <button id="recordVirtualBtn" class="btn btn-sm btn-secondary">Record Keyboard Take</button>
+            <button id="finishVirtualBtn" class="btn btn-sm btn-primary hidden">Stop &amp; Evaluate Take</button>
+          </div>
+        </div>
+        <div id="virtualPianoContainer" class="piano-wrap"></div>
+      </div>
+
+      <div id="capturedAudioBar" class="card row-between hidden">
+        <div class="row-wrap">
+          <button id="playCapturedAudioBtn" class="btn btn-sm btn-ghost">&#9654; Play Recording</button>
+          <span id="capturedAudioInfo" class="muted">Audio ready</span>
+        </div>
+        <button id="evaluateNowBtn" class="btn btn-primary">View Report &rarr;</button>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 3: PERFORMANCE REPORT ==================== -->
+    <section id="panelStep3" class="section-stack hidden">
+      <div class="card row-between">
+        <div class="row-wrap" style="gap:14px">
+          <div class="grade-box">
+            <span id="gradeLetter" class="grade-letter">&mdash;</span>
+            <span id="gradePct" class="grade-pct mono">0%</span>
+          </div>
+          <div>
+            <div id="verdictHeadline" style="font-size:1.05rem;font-weight:700">No evaluation yet</div>
+            <p id="verdictSubtext" class="subtitle">Record or upload audio in Step 2 to see your score.</p>
+          </div>
+        </div>
+        <div class="row-wrap">
+          <button id="replayRecordingReportBtn" class="btn btn-ghost">&#9654; Replay Audio</button>
+          <button id="retryStep2Btn" class="btn btn-primary">Try Another Take</button>
+        </div>
+      </div>
+
+      <div class="grid-metrics">
+        <div class="card" style="gap:4px">
+          <div class="muted">Pitch Accuracy</div>
+          <div id="metricPitch" class="metric-val mono">&mdash;</div>
+          <div id="metricPitchSub" class="muted">0 / 0 notes</div>
+        </div>
+        <div class="card" style="gap:4px">
+          <div class="muted">Rhythm &amp; Timing</div>
+          <div id="metricRhythm" class="metric-val mono">&mdash;</div>
+          <div id="metricRhythmSub" class="muted">In-time ratio</div>
+        </div>
+        <div class="card" style="gap:4px">
+          <div class="muted">Completeness</div>
+          <div id="metricComplete" class="metric-val mono">&mdash;</div>
+          <div id="metricCompleteSub" class="muted">Missed / Extra</div>
+        </div>
+        <div class="card" style="gap:4px">
+          <div class="muted">Detected Tempo</div>
+          <div id="metricTempo" class="metric-val mono">&mdash;</div>
+          <div id="metricTempoSub" class="muted">Reference BPM</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <h2>Annotated Sheet Music</h2>
+          <div class="row-wrap">
+            <span class="legend-item"><span class="legend-dot" style="background:var(--success)"></span>Correct</span>
+            <span class="legend-item"><span class="legend-dot" style="background:var(--warning)"></span>Timing Off</span>
+            <span class="legend-item"><span class="legend-dot" style="background:var(--error)"></span>Wrong / Missed</span>
+            <span class="legend-item"><span class="legend-dot" style="background:var(--extra)"></span>Extra Note</span>
+          </div>
+        </div>
+        <div class="well scroll-x">
+          <canvas id="annotatedScoreCanvas" height="175"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <div>
+          <h2>Piano Roll Alignment</h2>
+          <p class="subtitle">Outlined bars = expected notes; filled bars = what your piano played.</p>
+        </div>
+        <div class="well scroll-x">
+          <canvas id="pianoRollCanvas" height="200"></canvas>
+        </div>
+      </div>
+
+      <div class="grid-main cols-5-7">
+        <div class="card">
+          <h2>Practice Coach Notes</h2>
+          <ul id="coachFeedbackList" class="feedback-list"></ul>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <h2>Note-by-Note Breakdown</h2>
+            <div class="row-wrap">
+              <button id="filterAllBtn" class="btn btn-sm btn-primary">All</button>
+              <button id="filterMistakesBtn" class="btn btn-sm btn-ghost">Mistakes Only</button>
+            </div>
+          </div>
+          <div class="scroll-x">
+            <table>
+              <thead>
+                <tr>
+                  <th>Bar / Beat</th>
+                  <th>Expected</th>
+                  <th>Played</th>
+                  <th>Timing</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="noteBreakdownBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
