@@ -69,53 +69,127 @@
       </button>
     </nav>
 
-    <!-- ==================== STEP 1: SHEET MUSIC PHOTO ==================== -->
+    <!-- ==================== STEP 1: SHEET MUSIC PHOTO OR SONG LINK ==================== -->
     <section id="panelStep1" class="section-stack">
       <div class="grid-main cols-8-4">
         <div class="card">
-          <div class="row-between">
-            <div>
-              <h2>Sheet Music Photo</h2>
-              <p class="subtitle">Take a photo with your iPhone camera or choose from Photos.</p>
+          <!-- Mode Switcher -->
+          <div class="mode-switch" role="tablist" aria-label="Sheet music source">
+            <button id="modePhotoTab" role="tab" aria-selected="true" class="mode-tab active">Scan Sheet Photo</button>
+            <button id="modeSongLinkTab" role="tab" aria-selected="false" class="mode-tab">Song Link &rarr; Sheet</button>
+          </div>
+
+          <!-- MODE A: PHOTO SCAN -->
+          <div id="sourcePhotoPane" class="section-stack" style="gap:12px">
+            <div class="row-between">
+              <div>
+                <h2>Sheet Music Photo</h2>
+                <p class="subtitle">Take a photo with your iPhone camera or choose from Photos.</p>
+              </div>
+              <div class="row-wrap">
+                <label class="btn btn-primary">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                  Take Photo
+                  <input id="sheetCameraInput" type="file" accept="image/*" capture="environment" class="hidden" />
+                </label>
+                <label class="btn btn-secondary">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  Photo Library
+                  <input id="sheetFileInput" type="file" accept="image/*" class="hidden" />
+                </label>
+              </div>
             </div>
+
             <div class="row-wrap">
-              <label class="btn btn-primary">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-                Take Photo
-                <input id="sheetCameraInput" type="file" accept="image/*" capture="environment" class="hidden" />
+              <span class="muted">Sample sheets:</span>
+              <button data-sample="twinkle" class="sample-btn btn btn-sm btn-ghost">Twinkle Twinkle</button>
+              <button data-sample="ode_to_joy" class="sample-btn btn btn-sm btn-ghost">Ode to Joy</button>
+              <button data-sample="c_major_scale" class="sample-btn btn btn-sm btn-ghost">C Major Scale</button>
+              <button data-sample="minuet_g" class="sample-btn btn btn-sm btn-ghost">Minuet in G</button>
+            </div>
+
+            <div id="photoDropZone" class="dropzone">
+              <div id="photoEmptyState" style="text-align:center;padding:24px">
+                <p style="margin:0 0 4px;font-weight:600">Drop or capture a sheet music photo</p>
+                <p class="muted" style="margin:0">Hold your iPhone parallel to the page in even light for best accuracy.</p>
+              </div>
+              <div id="photoCanvasWrap" class="scroll-x hidden" style="padding:8px">
+                <canvas id="photoOverlayCanvas" class="canvas-fit"></canvas>
+              </div>
+            </div>
+
+            <div class="row-between">
+              <div id="omrStatusText" class="muted">Ready to scan sheet music.</div>
+              <label class="check-label">
+                <input id="toggleOmrOverlay" type="checkbox" checked />
+                Show detection boxes
               </label>
-              <label class="btn btn-secondary">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                Photo Library
-                <input id="sheetFileInput" type="file" accept="image/*" class="hidden" />
+            </div>
+          </div>
+
+          <!-- MODE B: SONG LINK -> GENERATED SHEET MUSIC -->
+          <div id="sourceSongLinkPane" class="section-stack hidden" style="gap:12px">
+            <div>
+              <h2>Generate Sheet Music from Song Link</h2>
+              <p class="subtitle">Paste a YouTube, Spotify, Apple Music, or direct MP3/WAV link (or type a song name) to generate playable piano sheet music.</p>
+            </div>
+
+            <div class="link-input-row">
+              <input id="songLinkInput" type="url" placeholder="Paste song link (YouTube, Spotify, Apple Music, .mp3/.wav) or song title..." autocomplete="off" />
+              <button id="generateSheetBtn" class="btn btn-primary">Generate Sheet</button>
+            </div>
+
+            <div class="row-wrap">
+              <span class="muted">Quick examples:</span>
+              <button data-song-preset="Für Elise" class="song-preset-btn btn btn-sm btn-ghost">Für Elise</button>
+              <button data-song-preset="Canon in D" class="song-preset-btn btn btn-sm btn-ghost">Canon in D</button>
+              <button data-song-preset="Happy Birthday" class="song-preset-btn btn btn-sm btn-ghost">Happy Birthday</button>
+              <button id="demoTranscribeBtn" class="btn btn-sm btn-secondary">Demo Audio &rarr; Sheet</button>
+            </div>
+
+            <div class="row-between">
+              <div id="songLinkStatus" class="muted">Paste any song link above, upload a song clip, or listen to a song playing nearby.</div>
+              <label class="check-label">
+                <input id="melodyOnlyCheck" type="checkbox" checked />
+                Lead melody focus
               </label>
             </div>
-          </div>
 
-          <div class="row-wrap">
-            <span class="muted">Sample sheets:</span>
-            <button data-sample="twinkle" class="sample-btn btn btn-sm btn-ghost">Twinkle Twinkle</button>
-            <button data-sample="ode_to_joy" class="sample-btn btn btn-sm btn-ghost">Ode to Joy</button>
-            <button data-sample="c_major_scale" class="sample-btn btn btn-sm btn-ghost">C Major Scale</button>
-            <button data-sample="minuet_g" class="sample-btn btn btn-sm btn-ghost">Minuet in G</button>
-          </div>
-
-          <div id="photoDropZone" class="dropzone">
-            <div id="photoEmptyState" style="text-align:center;padding:24px">
-              <p style="margin:0 0 4px;font-weight:600">Drop or capture a sheet music photo</p>
-              <p class="muted" style="margin:0">Hold your iPhone parallel to the page in even light for best accuracy.</p>
+            <!-- Resolved Streaming Track Matches (e.g., iTunes 30s preview candidates) -->
+            <div id="songMatchesWrap" class="well section-stack hidden" style="gap:8px">
+              <div style="font-size:0.8rem;font-weight:600">Matched Tracks (tap to transcribe 30s preview):</div>
+              <div id="songMatchesList" class="section-stack" style="gap:6px"></div>
             </div>
-            <div id="photoCanvasWrap" class="scroll-x hidden" style="padding:8px">
-              <canvas id="photoOverlayCanvas" class="canvas-fit"></canvas>
-            </div>
-          </div>
 
-          <div class="row-between">
-            <div id="omrStatusText" class="muted">Ready to scan sheet music.</div>
-            <label class="check-label">
-              <input id="toggleOmrOverlay" type="checkbox" checked />
-              Show detection boxes
-            </label>
+            <!-- Fallback / Direct Audio-to-Sheet Capture for DRM-protected links -->
+            <div class="well row-between">
+              <div style="font-size:0.78rem" class="muted">
+                <strong>Have the audio or playing it nearby?</strong> Transcribe any song directly into Sheet Music:
+              </div>
+              <div class="row-wrap">
+                <label class="btn btn-sm btn-ghost">
+                  Upload Song Audio
+                  <input id="songAudioFileInput" type="file" accept="audio/*" class="hidden" />
+                </label>
+                <button id="listenSongMicBtn" class="btn btn-sm btn-secondary">
+                  <span id="listenSongMicText">Listen to Song (Mic)</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Generated Printable Sheet Music Preview -->
+            <div id="generatedSheetWrap" class="section-stack hidden" style="gap:10px">
+              <div class="well scroll-x" style="padding:8px">
+                <canvas id="generatedSheetCanvas" class="canvas-fit"></canvas>
+              </div>
+              <div class="row-between">
+                <span id="generatedSheetSummary" class="muted">Generated sheet music ready.</span>
+                <div class="row-wrap">
+                  <button id="downloadSheetPngBtn" class="btn btn-sm btn-ghost">Download Sheet PNG</button>
+                  <button id="practiceGeneratedBtn" class="btn btn-sm btn-primary">Practice This Sheet &rarr;</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drona-piano-pwa-v1';
+const CACHE_NAME = 'drona-piano-pwa-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const ASSETS = [
   './src/omr.js',
   './src/audioDsp.js',
   './src/evaluator.js',
+  './src/transcriber.js',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
   './icons/icon-512.png',

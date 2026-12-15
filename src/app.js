@@ -13,11 +13,18 @@ import {
   synthesizePianoPCM,
 } from './audioDsp.js';
 import { evaluatePerformance } from './evaluator.js';
+import {
+  matchCuratedSong,
+  parseSongLink,
+  renderEngravedSheetPage,
+  transcribeAudioToScore,
+} from './transcriber.js';
 
 const PIECES_BY_ID = Object.fromEntries(SAMPLE_PIECES.map((p) => [p.id, p]));
 
 const state = {
   step: 1,
+  sourceMode: 'photo', // 'photo' | 'song'
   clef: 'treble',
   keySig: 'C',
   timeSig: [4, 4],
@@ -26,6 +33,7 @@ const state = {
   sourceImageCanvas: null,
   omrResult: null,
   scoreNotes: [],
+  generatedMeta: null,
   selectedNoteIdx: -1,
   capturedPcm: null,
   capturedSampleRate: 44100,
@@ -42,6 +50,11 @@ const state = {
   micStartMs: 0,
   micRaf: 0,
   wakeLock: null,
+  // Song-to-sheet mic listener
+  songMicRecording: false,
+  songMicStream: null,
+  songMicNodes: null,
+  songMicChunks: [],
   // Virtual piano recording
   virtualRecording: false,
   virtualStartMs: 0,
@@ -1277,6 +1290,351 @@ function init() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
+
+  // Step 1 Mode Switcher (Photo vs Song Link -> Sheet)
+  const switchSourceMode = (mode) => {
+    state.sourceMode = mode;
+    const isPhoto = mode === 'photo';
+    document.getElementById('sourcePhotoPane').classList.toggle('hidden', !isPhoto);
+    document.getElementById('sourceSongLinkPane').classList.toggle('hidden', isPhoto);
+    document.getElementById('modePhotoTab').classList.toggle('active', isPhoto);
+    document.getElementById('modePhotoTab').setAttribute('aria-selected', String(isPhoto));
+    document.getElementById('modeSongLinkTab').classList.toggle('active', !isPhoto);
+    document.getElementById('modeSongLinkTab').setAttribute('aria-selected', String(!isPhoto));
+  };
+
+  document.getElementById('modePhotoTab').addEventListener('click', () => switchSourceMode('photo'));
+  document.getElementById('modeSongLinkTab').addEventListener('click', () => switchSourceMode('song'));
+
+  const setSongStatus = (msg) => {
+    document.getElementById('songLinkStatus').textContent = msg;
+  };
+
+  const applyGeneratedScore = ({ title, subtitle, clef, keySig, timeSig, tempo, notes }) => {
+    state.clef = clef || 'treble';
+    state.keySig = keySig || 'C';
+    state.timeSig = timeSig ? [...timeSig] : [4, 4];
+    state.tempo = tempo || 104;
+    state.scoreNotes = notes;
+    state.selectedNoteIdx = -1;
+    state.generatedMeta = { title, subtitle, clef: state.clef, keySig: state.keySig, timeSig: state.timeSig, tempo: state.tempo };
+
+    document.getElementById('clefSelect').value = state.clef;
+    document.getElementById('keySigSelect').value = state.keySig;
+    document.getElementById('timeSigSelect').value = `${state.timeSig[0]}/${state.timeSig[1]}`;
+    document.getElementById('bpmSlider').value = state.tempo;
+    document.getElementById('bpmValue').textContent = state.tempo;
+
+    const canvas = document.getElementById('generatedSheetCanvas');
+    renderEngravedSheetPage(canvas, state.scoreNotes, state.generatedMeta);
+    document.getElementById('generatedSheetWrap').classList.remove('hidden');
+    document.getElementById('generatedSheetSummary').textContent =
+      `${title} — ${notes.length} notes • Key of ${state.keySig} • ${state.tempo} BPM`;
+
+    renderReferenceScore();
+  };
+
+  const transcribePCMAndApply = (pcm, sampleRate, title, subtitle) => {
+    const melodyOnly = document.getElementById('melodyOnlyCheck').checked;
+    const res = transcribeAudioToScore(pcm, sampleRate, {
+      title,
+      melodyOnly,
+      timeSig: state.timeSig,
+    });
+    if (!res.success) {
+      setSongStatus(res.error || 'Could not detect clear musical notes in this audio.');
+      return false;
+    }
+    applyGeneratedScore({
+      title: res.title,
+      subtitle: subtitle || `Transcribed from audio (${res.durationSec.toFixed(1)}s)`,
+      clef: res.clef,
+      keySig: res.keySig,
+      timeSig: res.timeSig,
+      tempo: res.tempo,
+      notes: res.notes,
+    });
+    setSongStatus(`Generated sheet music for "${res.title}" (${res.notes.length} notes, ~${res.tempo} BPM, Key of ${res.keySig}).`);
+    return true;
+  };
+
+  const fetchAndTranscribeAudioUrl = async (audioUrl, title, subtitle) => {
+    setSongStatus(`Downloading & transcribing audio for "${title}"...`);
+    try {
+      const resp = await fetch(audioUrl, { mode: 'cors' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const ab = await resp.arrayBuffer();
+      const ctx = ensureAudioCtx();
+      const decoded = await ctx.decodeAudioData(ab);
+      const mono = new Float32Array(decoded.length);
+      for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+        const d = decoded.getChannelData(ch);
+        for (let i = 0; i < decoded.length; i++) mono[i] += d[i] / decoded.numberOfChannels;
+      }
+      return transcribePCMAndApply(mono, decoded.sampleRate, title, subtitle);
+    } catch (err) {
+      setSongStatus(
+        `Could not download audio directly from this link (${err.message} — streaming sites restrict direct browser audio downloads). Play the song nearby and tap "Listen to Song (Mic)" or upload an audio clip below!`
+      );
+      return false;
+    }
+  };
+
+  const renderSongMatches = (tracks) => {
+    const wrap = document.getElementById('songMatchesWrap');
+    const list = document.getElementById('songMatchesList');
+    if (!tracks || !tracks.length) {
+      wrap.classList.add('hidden');
+      list.innerHTML = '';
+      return;
+    }
+    wrap.classList.remove('hidden');
+    list.innerHTML = '';
+    for (const tr of tracks.slice(0, 4)) {
+      const row = document.createElement('div');
+      row.className = 'song-match-item';
+      const info = document.createElement('div');
+      info.style.minWidth = '0';
+      info.innerHTML = `<div style="font-weight:600;font-size:0.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${tr.trackName}</div><div class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${tr.artistName}</div>`;
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-sm btn-primary';
+      btn.textContent = 'Transcribe';
+      btn.addEventListener('click', () => {
+        fetchAndTranscribeAudioUrl(tr.previewUrl, tr.trackName, `${tr.artistName} (30s preview transcription)`);
+      });
+      row.appendChild(info);
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+  };
+
+  const resolveSongLink = async (rawInput) => {
+    const parsed = parseSongLink(rawInput);
+    renderSongMatches([]);
+    if (parsed.kind === 'empty') {
+      setSongStatus('Paste a song link or type a song title first.');
+      return;
+    }
+
+    // 1. Direct MP3/WAV/M4A/OGG link -> fetch & transcribe directly!
+    if (parsed.kind === 'direct_audio') {
+      await fetchAndTranscribeAudioUrl(parsed.url, parsed.title, `Transcribed from ${parsed.host}`);
+      return;
+    }
+
+    // 2. Check curated piano arrangements immediately if plain title matches
+    if (parsed.kind === 'search') {
+      const curated = matchCuratedSong(parsed.query);
+      if (curated) {
+        applyGeneratedScore({
+          title: curated.title,
+          subtitle: curated.composer || 'Piano Arrangement',
+          clef: curated.clef,
+          keySig: curated.keySig,
+          timeSig: curated.timeSig,
+          tempo: curated.tempo,
+          notes: curated.scoreNotes,
+        });
+        setSongStatus(`Generated engraved piano sheet music for "${curated.title}".`);
+        return;
+      }
+    }
+
+    // 3. Resolve streaming link metadata (YouTube / Spotify / SoundCloud / Apple Music)
+    let resolvedTitle = parsed.query || parsed.titleHint || '';
+    if (['youtube', 'spotify', 'soundcloud', 'web_url'].includes(parsed.kind)) {
+      setSongStatus(`Looking up song info from ${parsed.host}...`);
+      try {
+        const oembedResp = await fetch(`https://noembed.com/embed?url=${encodeURIComponent(parsed.url)}`);
+        if (oembedResp.ok) {
+          const meta = await oembedResp.json();
+          if (meta && meta.title) {
+            resolvedTitle = meta.author_name && !meta.title.toLowerCase().includes(meta.author_name.toLowerCase())
+              ? `${meta.title} ${meta.author_name}`
+              : meta.title;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Check curated piano arrangement against resolved link title!
+    if (resolvedTitle) {
+      const curated = matchCuratedSong(resolvedTitle);
+      if (curated) {
+        applyGeneratedScore({
+          title: curated.title,
+          subtitle: `${curated.composer || 'Piano Arrangement'} • Matched from link`,
+          clef: curated.clef,
+          keySig: curated.keySig,
+          timeSig: curated.timeSig,
+          tempo: curated.tempo,
+          notes: curated.scoreNotes,
+        });
+        setSongStatus(`Matched "${curated.title}" from your link and generated piano sheet music!`);
+        return;
+      }
+    }
+
+    // 4. Search public Apple iTunes catalog for a matching 30-second audio preview to transcribe
+    const searchTerm = resolvedTitle || parsed.trackId || '';
+    if (searchTerm) {
+      setSongStatus(`Searching audio previews for "${searchTerm}"...`);
+      try {
+        const itunesUrl = parsed.kind === 'apple_music' && parsed.trackId && /^\d+$/.test(parsed.trackId)
+          ? `https://itunes.apple.com/lookup?id=${encodeURIComponent(parsed.trackId)}`
+          : `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&media=music&entity=song&limit=5`;
+        const resp = await fetch(itunesUrl);
+        if (resp.ok) {
+          const json = await resp.json();
+          const tracks = (json.results || []).filter((r) => r.previewUrl && r.trackName);
+          if (tracks.length > 0) {
+            renderSongMatches(tracks);
+            setSongStatus(`Found "${tracks[0].trackName}" by ${tracks[0].artistName}. Transcribing 30s preview...`);
+            await fetchAndTranscribeAudioUrl(
+              tracks[0].previewUrl,
+              tracks[0].trackName,
+              `${tracks[0].artistName} (30s preview transcription)`
+            );
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+
+    setSongStatus(
+      resolvedTitle
+        ? `Identified "${resolvedTitle}", but direct audio couldn't be fetched from ${parsed.host || 'that link'}. Tap "Listen to Song (Mic)" while playing it nearby, or upload an audio clip below to generate sheet music!`
+        : `Streaming sites like ${parsed.host || 'this link'} block direct browser audio extraction. Tap "Listen to Song (Mic)" while playing the song nearby, or upload an MP3/M4A/WAV clip below!`
+    );
+  };
+
+  document.getElementById('generateSheetBtn').addEventListener('click', () => {
+    resolveSongLink(document.getElementById('songLinkInput').value);
+  });
+  document.getElementById('songLinkInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      resolveSongLink(e.target.value);
+    }
+  });
+  document.querySelectorAll('.song-preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.getElementById('songLinkInput').value = btn.dataset.songPreset;
+      resolveSongLink(btn.dataset.songPreset);
+    });
+  });
+
+  // One-tap real audio-to-sheet transcription demo (works 100% offline!)
+  document.getElementById('demoTranscribeBtn').addEventListener('click', () => {
+    const piece = PIECES_BY_ID.minuet_g;
+    const notes = buildScoreNotes(piece);
+    const spb = 60 / piece.tempo;
+    const pcm = synthesizePianoPCM(
+      notes.map((n) => ({ midi: n.midi, startSec: 0.2 + n.startBeat * spb, durationSec: n.durationBeats * spb * 0.85 })),
+      44100
+    );
+    document.getElementById('songLinkInput').value = 'https://demo.drona/audio/minuet_in_g.wav';
+    transcribePCMAndApply(pcm, 44100, 'Minuet in G (Audio Transcription)', 'Transcribed live from WAV audio via FFT');
+  });
+
+  // Upload any song audio file -> generate Sheet Music
+  document.getElementById('songAudioFileInput').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    setSongStatus(`Decoding & transcribing "${file.name}" into sheet music...`);
+    try {
+      const ctx = ensureAudioCtx();
+      const ab = await file.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(ab);
+      const mono = new Float32Array(decoded.length);
+      for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+        const d = decoded.getChannelData(ch);
+        for (let i = 0; i < decoded.length; i++) mono[i] += d[i] / decoded.numberOfChannels;
+      }
+      const cleanTitle = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+      transcribePCMAndApply(mono, decoded.sampleRate, cleanTitle, `Transcribed from ${file.name}`);
+    } catch (err) {
+      setSongStatus(`Could not decode audio file: ${err.message}`);
+    }
+  });
+
+  // Listen to a song playing nearby via iPhone Mic -> generate Sheet Music
+  document.getElementById('listenSongMicBtn').addEventListener('click', async () => {
+    const label = document.getElementById('listenSongMicText');
+    if (state.songMicRecording) {
+      state.songMicRecording = false;
+      label.textContent = 'Listen to Song (Mic)';
+      if (state.songMicNodes) {
+        try {
+          state.songMicNodes.source.disconnect();
+          state.songMicNodes.processor.disconnect();
+          state.songMicNodes.zeroGain.disconnect();
+        } catch (_) {}
+      }
+      if (state.songMicStream) {
+        state.songMicStream.getTracks().forEach((t) => t.stop());
+        state.songMicStream = null;
+      }
+      const total = state.songMicChunks.reduce((s, a) => s + a.length, 0);
+      if (total > 0) {
+        const merged = new Float32Array(total);
+        let off = 0;
+        for (const ch of state.songMicChunks) { merged.set(ch, off); off += ch.length; }
+        const titleInput = document.getElementById('songLinkInput').value.trim();
+        const title = titleInput && !/^https?:\/\//i.test(titleInput) ? titleInput : 'Song Captured via Mic';
+        transcribePCMAndApply(merged, state.audioCtx ? state.audioCtx.sampleRate : 44100, title, 'Transcribed live from nearby audio');
+      } else {
+        setSongStatus('No audio captured. Try holding your iPhone closer to the speaker.');
+      }
+      return;
+    }
+
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setSongStatus('Microphone requires HTTPS in iPhone Safari or Chrome.');
+      return;
+    }
+
+    try {
+      const ctx = ensureAudioCtx();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+      });
+      state.songMicStream = stream;
+      state.songMicChunks = [];
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const zeroGain = ctx.createGain();
+      zeroGain.gain.value = 0;
+      processor.onaudioprocess = (ev) => {
+        if (state.songMicRecording) state.songMicChunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      };
+      source.connect(processor);
+      processor.connect(zeroGain);
+      zeroGain.connect(ctx.destination);
+      state.songMicNodes = { source, processor, zeroGain };
+      state.songMicRecording = true;
+      label.textContent = 'Stop & Generate Sheet';
+      setSongStatus('Listening to song... Play 5–25 seconds of the melody, then tap "Stop & Generate Sheet".');
+    } catch (err) {
+      setSongStatus(`Microphone unavailable: ${err.message}`);
+    }
+  });
+
+  // Download generated sheet music PNG
+  document.getElementById('downloadSheetPngBtn').addEventListener('click', () => {
+    const canvas = document.getElementById('generatedSheetCanvas');
+    if (!canvas || !state.scoreNotes.length) return;
+    const link = document.createElement('a');
+    const slug = (state.generatedMeta?.title || 'drona-sheet-music')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    link.download = `${slug || 'drona-sheet'}.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  });
+
+  document.getElementById('practiceGeneratedBtn').addEventListener('click', () => switchStep(2));
 
   buildVirtualPiano();
   loadSamplePhoto('twinkle');

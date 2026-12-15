@@ -3,6 +3,11 @@ import { SAMPLE_PIECES, buildScoreNotes, midiToStaffPosition } from '../src/musi
 import { analyzeSheetMusicImage } from '../src/omr.js';
 import { analyzePianoAudio, synthesizePianoPCM } from '../src/audioDsp.js';
 import { evaluatePerformance } from '../src/evaluator.js';
+import {
+  parseSongLink,
+  matchCuratedSong,
+  transcribeAudioToScore,
+} from '../src/transcriber.js';
 
 /**
  * Pure-JS RGBA software rasterizer to generate genuine sheet music images
@@ -298,6 +303,61 @@ console.log('\n=== 3. End-to-End Photo -> OMR -> Audio Recording -> Grading ==='
   assert.ok(evalC.overallScore >= 65 && evalC.overallScore <= 89, `Expected Mistakes Take score between 65 and 89, got ${evalC.overallScore}`);
   console.log(`  [PASS] Mistakes Take: Score=${evalC.overallScore}% (${evalC.grade}), Wrong=${evalC.counts.wrong}, Missed=${evalC.counts.missed}, Timing=${evalC.counts.timing}, Extra=${evalC.counts.extra}`);
   console.log('    Feedback sample:', evalC.feedback.slice(0, 4));
+}
+
+console.log('\n=== 4. Testing Song Link Parser & Audio-to-Sheet-Music Transcriber ===');
+{
+  const yt = parseSongLink('https://www.youtube.com/watch?v=k_UOuSklNL4');
+  assert.equal(yt.kind, 'youtube');
+  assert.equal(yt.videoId, 'k_UOuSklNL4');
+
+  const sp = parseSongLink('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT');
+  assert.equal(sp.kind, 'spotify');
+  assert.equal(sp.trackId, '4cOdK2wGLETKBW3PvgPWqT');
+
+  const direct = parseSongLink('https://example.com/audio/my_piano_melody.mp3');
+  assert.equal(direct.kind, 'direct_audio');
+  assert.equal(direct.title, 'my piano melody');
+
+  const furElise = matchCuratedSong('Beethoven - Für Elise (Official Piano)');
+  assert.ok(furElise && furElise.id === 'fur_elise' && furElise.scoreNotes.length >= 16);
+  console.log(`  [PASS] Link Parser & Curated Matcher: YouTube, Spotify, Direct MP3, "${furElise.title}"`);
+
+  // End-to-End Audio -> Sheet Music Transcription: Ode to Joy (C Major, 112 BPM)
+  const ode = SAMPLE_PIECES[1];
+  const odeNotes = buildScoreNotes(ode);
+  const spbOde = 60 / ode.tempo;
+  const odePcm = synthesizePianoPCM(
+    odeNotes.map((n) => ({ midi: n.midi, startSec: 0.25 + n.startBeat * spbOde, durationSec: n.durationBeats * spbOde * 0.85 })),
+    44100
+  );
+  const trOde = transcribeAudioToScore(odePcm, 44100, { title: 'Ode from Audio' });
+  assert.equal(trOde.success, true);
+  assert.equal(trOde.clef, 'treble');
+  assert.equal(trOde.keySig, 'C');
+  assert.ok(Math.abs(trOde.tempo - 112) <= 8, `Expected tempo near 112, got ${trOde.tempo}`);
+  assert.equal(trOde.notes.length, odeNotes.length);
+  for (let i = 0; i < odeNotes.length; i++) {
+    assert.equal(trOde.notes[i].midi, odeNotes[i].midi, `Transcribed Ode pitch mismatch at #${i}`);
+  }
+  console.log(`  [PASS] Audio -> Sheet Transcription ("Ode to Joy"): ${trOde.notes.length}/${odeNotes.length} notes, Key=${trOde.keySig}, Est. BPM=${trOde.tempo}`);
+
+  // End-to-End Audio -> Sheet Music Transcription: Minuet in G (G Major, 110 BPM, eighth notes + F#5)
+  const minuet = SAMPLE_PIECES[3];
+  const minuetNotes = buildScoreNotes(minuet);
+  const spbMin = 60 / minuet.tempo;
+  const minPcm = synthesizePianoPCM(
+    minuetNotes.map((n) => ({ midi: n.midi, startSec: 0.25 + n.startBeat * spbMin, durationSec: n.durationBeats * spbMin * 0.84 })),
+    44100
+  );
+  const trMin = transcribeAudioToScore(minPcm, 44100, { title: 'Minuet from Audio', timeSig: [3, 4] });
+  assert.equal(trMin.success, true);
+  assert.equal(trMin.keySig, 'G', `Expected auto-detected key G, got ${trMin.keySig}`);
+  assert.equal(trMin.notes.length, minuetNotes.length);
+  for (let i = 0; i < minuetNotes.length; i++) {
+    assert.equal(trMin.notes[i].midi, minuetNotes[i].midi, `Transcribed Minuet pitch mismatch at #${i}`);
+  }
+  console.log(`  [PASS] Audio -> Sheet Transcription ("Minuet in G"): ${trMin.notes.length}/${minuetNotes.length} notes, Key=${trMin.keySig}, Est. BPM=${trMin.tempo}`);
 }
 
 console.log('\nALL TESTS PASSED!');
