@@ -1,4 +1,4 @@
-const CACHE_NAME = 'clave-piano-pwa-v2';
+const CACHE_NAME = 'drona-piano-pwa-v1';
 const ASSETS = [
   './',
   './index.html',

@@ -1,6 +1,6 @@
 {
-  "name": "Clave — Piano Sheet Music Evaluator",
-  "short_name": "Clave",
+  "name": "Drona Music Coach",
+  "short_name": "Drona",
   "description": "Scan a sheet music photo, play on your piano or keyboard, and check pitch, rhythm, and timing right in Safari or Chrome.",
   "start_url": "./",
   "scope": "./",

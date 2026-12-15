@@ -1255,12 +1255,12 @@ function init() {
   const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
   const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
   const iosBanner = document.getElementById('iosInstallBanner');
-  if (isIOS && !isStandalone && !localStorage.getItem('clave_hide_ios_tip')) {
+  if (isIOS && !isStandalone && !localStorage.getItem('drona_hide_ios_tip')) {
     iosBanner.classList.remove('hidden');
   }
   document.getElementById('dismissIosBanner').addEventListener('click', () => {
     iosBanner.classList.add('hidden');
-    try { localStorage.setItem('clave_hide_ios_tip', '1'); } catch (_) {}
+    try { localStorage.setItem('drona_hide_ios_tip', '1'); } catch (_) {}
   });
 
   // Sync canvases automatically if iPhone switches Light <-> Dark mode
