@@ -190,6 +190,101 @@ export function detectStaves(binary, width, height) {
     }
   }
 
+  // Secondary center-band pass to recover slightly perspective-tilted staves missed by the global maxProj threshold
+  if (height >= 320) {
+    const midX0 = Math.floor(width * 0.2);
+    const midX1 = Math.floor(width * 0.8);
+    const midW = Math.max(1, midX1 - midX0);
+    const midProj = new Int32Array(height);
+    for (let y = 0; y < height; y++) {
+      const off = y * width;
+      let c = 0;
+      for (let x = midX0; x < midX1; x++) {
+        if (binary[off + x]) c++;
+      }
+      midProj[y] = c;
+    }
+
+    const midThresh = Math.floor(midW * 0.34);
+    const midLines = [];
+    let mIn = false;
+    let mStart = 0;
+    for (let y = 0; y <= height; y++) {
+      const act = y < height && midProj[y] >= midThresh;
+      if (act && !mIn) {
+        mIn = true;
+        mStart = y;
+      } else if (!act && mIn) {
+        mIn = false;
+        const mEnd = y - 1;
+        const thickness = mEnd - mStart + 1;
+        if (thickness <= Math.max(8, height * 0.02)) {
+          const yMid = (mStart + mEnd) / 2;
+          // Find approximate left/right span along this band (within ±3px)
+          const yc = Math.round(yMid);
+          let xs = width;
+          let xe = 0;
+          for (let x = 0; x < width; x++) {
+            let hit = false;
+            for (let dy = -2; dy <= 2; dy++) {
+              const yy = yc + dy;
+              if (yy >= 0 && yy < height && binary[yy * width + x]) { hit = true; break; }
+            }
+            if (hit) {
+              if (x < xs) xs = x;
+              if (x > xe) xe = x;
+            }
+          }
+          midLines.push({
+            y: yMid,
+            yTop: mStart,
+            yBottom: mEnd,
+            thickness,
+            xStart: xs < xe ? xs : 0,
+            xEnd: xs < xe ? xe : width - 1,
+          });
+        }
+      }
+    }
+
+    let m = 0;
+    while (m + 4 < midLines.length) {
+      const group = midLines.slice(m, m + 5);
+      const spacings = [];
+      for (let k = 0; k < 4; k++) spacings.push(group[k + 1].y - group[k].y);
+      const avgSpace = spacings.reduce((a, b) => a + b, 0) / 4;
+      const consistent =
+        avgSpace >= 6 &&
+        avgSpace <= height * 0.14 &&
+        spacings.every((sp) => Math.abs(sp - avgSpace) <= Math.max(2.2, avgSpace * 0.24));
+
+      if (consistent) {
+        const topY = group[0].y;
+        const botY = group[4].y;
+        const overlapsExisting = staves.some(
+          (st) => !(botY < st.topLineY - st.staffSpace * 0.5 || topY > st.bottomLineY + st.staffSpace * 0.5)
+        );
+        if (!overlapsExisting) {
+          const avgThick = group.reduce((a, l) => a + l.thickness, 0) / 5;
+          staves.push({
+            lines: group,
+            topLineY: topY,
+            bottomLineY: botY,
+            staffSpace: avgSpace,
+            lineThickness: Math.max(1, avgThick),
+            xStart: Math.min(...group.map((l) => l.xStart)),
+            xEnd: Math.max(...group.map((l) => l.xEnd)),
+          });
+        }
+        m += 5;
+      } else {
+        m += 1;
+      }
+    }
+
+    staves.sort((a, b) => a.topLineY - b.topLineY);
+  }
+
   return staves;
 }
 
@@ -539,6 +634,67 @@ function rotateBinary(binary, width, height, angleDeg) {
 }
 
 /**
+ * Fast separable morphological closing (dilate then erode) inside a bounding box.
+ * Seals thin white letter glyphs (C/D/E/F/G/A/B) printed inside beginner piano noteheads.
+ */
+function closeBinaryROI(src, width, height, x0, y0, x1, y1, radius = 2) {
+  const dilH = new Uint8Array(width * height);
+  const dil = new Uint8Array(width * height);
+  const eroH = new Uint8Array(width * height);
+  const out = new Uint8Array(width * height);
+
+  // Horizontal dilate
+  for (let y = y0; y <= y1; y++) {
+    const off = y * width;
+    for (let x = x0; x <= x1; x++) {
+      let hit = 0;
+      for (let dx = -radius; dx <= radius; dx++) {
+        const xx = x + dx;
+        if (xx >= x0 && xx <= x1 && src[off + xx]) { hit = 1; break; }
+      }
+      dilH[off + x] = hit;
+    }
+  }
+  // Vertical dilate
+  for (let y = y0; y <= y1; y++) {
+    const off = y * width;
+    for (let x = x0; x <= x1; x++) {
+      let hit = 0;
+      for (let dy = -radius; dy <= radius; dy++) {
+        const yy = y + dy;
+        if (yy >= y0 && yy <= y1 && dilH[yy * width + x]) { hit = 1; break; }
+      }
+      dil[off + x] = hit;
+    }
+  }
+  // Horizontal erode
+  for (let y = y0; y <= y1; y++) {
+    const off = y * width;
+    for (let x = x0; x <= x1; x++) {
+      let all = 1;
+      for (let dx = -radius; dx <= radius; dx++) {
+        const xx = x + dx;
+        if (xx < x0 || xx > x1 || !dil[off + xx]) { all = 0; break; }
+      }
+      eroH[off + x] = all;
+    }
+  }
+  // Vertical erode
+  for (let y = y0; y <= y1; y++) {
+    const off = y * width;
+    for (let x = x0; x <= x1; x++) {
+      let all = 1;
+      for (let dy = -radius; dy <= radius; dy++) {
+        const yy = y + dy;
+        if (yy < y0 || yy > y1 || !eroH[yy * width + x]) { all = 0; break; }
+      }
+      out[off + x] = all;
+    }
+  }
+  return out;
+}
+
+/**
  * Extract note detections from detected staves using strict or relaxed thresholds.
  */
 function extractNotesFromStaves(noStaff, width, height, staves, { clef, keySig, timeSig, preferFlat, relaxed = false }) {
@@ -555,16 +711,20 @@ function extractNotesFromStaves(noStaff, width, height, staves, { clef, keySig, 
     const roiY0 = Math.max(0, Math.floor(staff.topLineY - s * 3.2));
     const roiY1 = Math.min(height - 1, Math.ceil(staff.bottomLineY + s * 3.2));
 
+    // In relaxed mode, apply morphological closing so beginner noteheads with white letters inside seal shut
+    const closeRadius = Math.max(2, Math.min(4, Math.round(s * 0.17)));
+    const filledSrc = relaxed ? closeBinaryROI(noStaff, width, height, roiX0, roiY0, roiX1, roiY1, closeRadius) : noStaff;
+
     // 1. FILLED NOTEHEADS: horizontal run-length filter strips thin stems & barlines and long beams!
     const hFiltered = new Uint8Array(width * height);
-    const minHRun = Math.max(2, Math.floor(s * (relaxed ? 0.38 : 0.52)));
+    const minHRun = Math.max(2, Math.floor(s * (relaxed ? 0.42 : 0.52)));
     const maxHRun = Math.ceil(s * (relaxed ? 2.6 : 2.35));
 
     for (let y = roiY0; y <= roiY1; y++) {
       const off = y * width;
       let runStart = -1;
       for (let x = roiX0; x <= roiX1 + 1; x++) {
-        const dark = x <= roiX1 && noStaff[off + x] === 1;
+        const dark = x <= roiX1 && filledSrc[off + x] === 1;
         if (dark && runStart < 0) {
           runStart = x;
         } else if (!dark && runStart >= 0) {
@@ -886,11 +1046,14 @@ export function analyzeSheetMusicImage(imageData, options = {}) {
     clef, keySig, timeSig, preferFlat, relaxed: false,
   });
 
-  if (extracted.notes.length === 0) {
-    usedRelaxedFallback = true;
-    extracted = extractNotesFromStaves(noStaff, width, height, staves, {
+  if (extracted.notes.length < Math.max(2, staves.length * 2)) {
+    const relaxedExtracted = extractNotesFromStaves(noStaff, width, height, staves, {
       clef, keySig, timeSig, preferFlat, relaxed: true,
     });
+    if (relaxedExtracted.notes.length >= Math.max(extracted.notes.length + 2, 1)) {
+      usedRelaxedFallback = true;
+      extracted = relaxedExtracted;
+    }
   }
 
   return {
