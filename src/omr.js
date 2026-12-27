@@ -190,95 +190,157 @@ export function detectStaves(binary, width, height) {
     }
   }
 
-  // Secondary center-band pass to recover slightly perspective-tilted staves missed by the global maxProj threshold
-  if (height >= 320) {
-    const midX0 = Math.floor(width * 0.2);
-    const midX1 = Math.floor(width * 0.8);
-    const midW = Math.max(1, midX1 - midX0);
-    const midProj = new Int32Array(height);
-    for (let y = 0; y < height; y++) {
-      const off = y * width;
-      let c = 0;
-      for (let x = midX0; x < midX1; x++) {
-        if (binary[off + x]) c++;
+  // Secondary 3-strip perspective-aware pass: detects staves even when phone perspective tilts each staff differently
+  if (height >= 260 && width >= 260) {
+    const findStripStaves = (x0, x1) => {
+      const sw = Math.max(1, x1 - x0);
+      const proj = new Int32Array(height);
+      for (let y = 0; y < height; y++) {
+        const off = y * width;
+        let c = 0;
+        for (let x = x0; x < x1; x++) if (binary[off + x]) c++;
+        proj[y] = c;
       }
-      midProj[y] = c;
-    }
+      const thresh = Math.floor(sw * 0.42);
+      const lines = [];
+      let inB = false;
+      let bS = 0;
+      for (let y = 0; y <= height; y++) {
+        const act = y < height && proj[y] >= thresh;
+        if (act && !inB) { inB = true; bS = y; }
+        else if (!act && inB) {
+          inB = false;
+          const thick = y - bS;
+          if (thick <= Math.max(8, height * 0.02)) {
+            lines.push({ y: (bS + y - 1) / 2, thickness: thick });
+          }
+        }
+      }
+      const out = [];
+      let idx = 0;
+      while (idx + 4 < lines.length) {
+        const g = lines.slice(idx, idx + 5);
+        const sp = [0, 1, 2, 3].map((k) => g[k + 1].y - g[k].y);
+        const avg = sp.reduce((a, b) => a + b, 0) / 4;
+        if (avg >= 5 && avg <= height * 0.14 && sp.every((v) => Math.abs(v - avg) <= Math.max(2.2, avg * 0.25))) {
+          out.push({
+            top: g[0].y,
+            bot: g[4].y,
+            space: avg,
+            thick: g.reduce((a, l) => a + l.thickness, 0) / 5,
+            lines: g.map((l) => l.y),
+            xc: (x0 + x1) / 2,
+          });
+          idx += 5;
+        } else {
+          idx += 1;
+        }
+      }
+      return out;
+    };
 
-    const midThresh = Math.floor(midW * 0.34);
-    const midLines = [];
-    let mIn = false;
-    let mStart = 0;
-    for (let y = 0; y <= height; y++) {
-      const act = y < height && midProj[y] >= midThresh;
-      if (act && !mIn) {
-        mIn = true;
-        mStart = y;
-      } else if (!act && mIn) {
-        mIn = false;
-        const mEnd = y - 1;
-        const thickness = mEnd - mStart + 1;
-        if (thickness <= Math.max(8, height * 0.02)) {
-          const yMid = (mStart + mEnd) / 2;
-          // Find approximate left/right span along this band (within ±3px)
-          const yc = Math.round(yMid);
-          let xs = width;
-          let xe = 0;
-          for (let x = 0; x < width; x++) {
-            let hit = false;
-            for (let dy = -2; dy <= 2; dy++) {
-              const yy = yc + dy;
-              if (yy >= 0 && yy < height && binary[yy * width + x]) { hit = true; break; }
-            }
-            if (hit) {
-              if (x < xs) xs = x;
+    const leftStaves = findStripStaves(Math.floor(width * 0.18), Math.floor(width * 0.36));
+    const midStaves = findStripStaves(Math.floor(width * 0.41), Math.floor(width * 0.59));
+    const rightStaves = findStripStaves(Math.floor(width * 0.64), Math.floor(width * 0.82));
+
+    // Anchor on the strip that found the most staves, then match corresponding staves in the other strips to fit exact perspective slopes
+    const allStrips = [leftStaves, midStaves, rightStaves];
+    const anchor = [...allStrips].sort((a, b) => b.length - a.length)[0];
+
+    const traceXBounds = (yAt, space) => {
+      // Trace left/right span along the fitted sloped staff
+      const xsList = [];
+      const xeList = [];
+      for (let li = 0; li < 5; li++) {
+        let xs = width;
+        let xe = 0;
+        let run = 0;
+        for (let x = 0; x < width; x++) {
+          const yc = Math.round(yAt(li, x));
+          let hit = false;
+          for (let dy = -2; dy <= 2; dy++) {
+            const yy = yc + dy;
+            if (yy >= 0 && yy < height && binary[yy * width + x]) { hit = true; break; }
+          }
+          if (hit) {
+            run++;
+            if (run >= 3) {
+              if (x - run + 1 < xs) xs = x - run + 1;
               if (x > xe) xe = x;
             }
+          } else {
+            run = 0;
           }
-          midLines.push({
-            y: yMid,
-            yTop: mStart,
-            yBottom: mEnd,
-            thickness,
-            xStart: xs < xe ? xs : 0,
-            xEnd: xs < xe ? xe : width - 1,
-          });
         }
+        if (xs < xe) { xsList.push(xs); xeList.push(xe); }
       }
-    }
+      if (!xsList.length) return { xStart: Math.floor(width * 0.05), xEnd: Math.floor(width * 0.95) };
+      xsList.sort((a, b) => a - b);
+      xeList.sort((a, b) => a - b);
+      const med = (arr) => arr[Math.floor(arr.length / 2)];
+      return {
+        xStart: Math.max(0, Math.min(med(xsList), Math.floor(width * 0.25))),
+        xEnd: Math.min(width - 1, Math.max(med(xeList), Math.floor(width * 0.75))),
+      };
+    };
 
-    let m = 0;
-    while (m + 4 < midLines.length) {
-      const group = midLines.slice(m, m + 5);
-      const spacings = [];
-      for (let k = 0; k < 4; k++) spacings.push(group[k + 1].y - group[k].y);
-      const avgSpace = spacings.reduce((a, b) => a + b, 0) / 4;
-      const consistent =
-        avgSpace >= 6 &&
-        avgSpace <= height * 0.14 &&
-        spacings.every((sp) => Math.abs(sp - avgSpace) <= Math.max(2.2, avgSpace * 0.24));
+    if (anchor.length >= 2) {
+      // Replace partial global list with the complete multi-strip perspective-fitted set
+      const fitted = [];
+      for (const aSt of anchor) {
+        const samples = allStrips
+          .map((strip) =>
+            strip.find((cand) => Math.abs((cand.top + cand.bot) / 2 - (aSt.top + aSt.bot) / 2) <= aSt.space * 1.4)
+          )
+          .filter(Boolean);
 
-      if (consistent) {
-        const topY = group[0].y;
-        const botY = group[4].y;
-        const overlapsExisting = staves.some(
-          (st) => !(botY < st.topLineY - st.staffSpace * 0.5 || topY > st.bottomLineY + st.staffSpace * 0.5)
+        const fitLineSlope = (pts) => {
+          if (pts.length < 2) return { slope: 0, intercept: pts[0].y };
+          const first = pts[0];
+          const last = pts[pts.length - 1];
+          const dx = last.x - first.x || 1;
+          const slope = (last.y - first.y) / dx;
+          // Reject bogus huge slopes (> 4 degrees)
+          const clampedSlope = Math.abs(slope) <= 0.07 ? slope : 0;
+          return { slope: clampedSlope, intercept: first.y - clampedSlope * first.x };
+        };
+
+        const lineFits = [0, 1, 2, 3, 4].map((li) =>
+          fitLineSlope(samples.map((st) => ({ x: st.xc, y: st.lines[li] })))
         );
-        if (!overlapsExisting) {
-          const avgThick = group.reduce((a, l) => a + l.thickness, 0) / 5;
-          staves.push({
-            lines: group,
-            topLineY: topY,
-            bottomLineY: botY,
-            staffSpace: avgSpace,
-            lineThickness: Math.max(1, avgThick),
-            xStart: Math.min(...group.map((l) => l.xStart)),
-            xEnd: Math.max(...group.map((l) => l.xEnd)),
-          });
-        }
-        m += 5;
-      } else {
-        m += 1;
+        const avgSpace = samples.reduce((acc, st) => acc + st.space, 0) / samples.length;
+        const avgThick = samples.reduce((acc, st) => acc + st.thick, 0) / samples.length;
+        const lineYAt = (li, x) => lineFits[li].slope * x + lineFits[li].intercept;
+        const { xStart, xEnd } = traceXBounds(lineYAt, avgSpace);
+        const midX = (xStart + xEnd) / 2;
+
+        fitted.push({
+          lines: lineFits.map((lf, li) => ({
+            y: lineYAt(li, midX),
+            yStart: lineYAt(li, xStart),
+            yEnd: lineYAt(li, xEnd),
+            slope: lf.slope,
+            intercept: lf.intercept,
+            thickness: avgThick,
+            xStart,
+            xEnd,
+          })),
+          lineYAt,
+          topLineYAt: (x) => lineYAt(0, x),
+          bottomLineYAt: (x) => lineYAt(4, x),
+          staffSpaceAt: (x) => Math.max(5, (lineYAt(4, x) - lineYAt(0, x)) / 4),
+          topLineY: lineYAt(0, midX),
+          bottomLineY: lineYAt(4, midX),
+          staffSpace: avgSpace,
+          lineThickness: Math.max(1, avgThick),
+          xStart,
+          xEnd,
+        });
+      }
+
+      if (fitted.length > staves.length) {
+        staves.length = 0;
+        staves.push(...fitted);
       }
     }
 
@@ -295,22 +357,29 @@ export function removeStaffLines(binary, width, height, staves) {
   const out = new Uint8Array(binary);
   for (const staff of staves) {
     const maxLineH = Math.max(2, Math.round(staff.lineThickness) + 1);
-    const maxOffset = Math.max(1, Math.ceil(staff.lineThickness * 0.65));
-    const x0 = Math.max(0, staff.xStart - 2);
-    const x1 = Math.min(width - 1, staff.xEnd + 2);
+    const maxOffset = Math.max(1, Math.ceil(staff.lineThickness * 0.72));
+    const x0 = Math.max(0, Math.floor(staff.xStart) - 2);
+    const x1 = Math.min(width - 1, Math.ceil(staff.xEnd) + 2);
 
-    // Collect the 5 staff line Ys plus up to 3 ledger line Ys above and below
-    const lineYs = staff.lines.map((l) => l.y);
+    // 5 staff lines plus up to 3 ledger lines above/below
+    const lineSpecs = [];
+    for (let li = 0; li < staff.lines.length; li++) {
+      const l = staff.lines[li];
+      lineSpecs.push((x) => (l.slope !== undefined ? l.slope * x + l.intercept : l.y));
+    }
+    const topFn = staff.topLineYAt || (() => staff.topLineY);
+    const botFn = staff.bottomLineYAt || (() => staff.bottomLineY);
+    const spFn = staff.staffSpaceAt || (() => staff.staffSpace);
     for (let k = 1; k <= 3; k++) {
-      lineYs.push(staff.topLineY - k * staff.staffSpace);
-      lineYs.push(staff.bottomLineY + k * staff.staffSpace);
+      lineSpecs.push((x) => topFn(x) - k * spFn(x));
+      lineSpecs.push((x) => botFn(x) + k * spFn(x));
     }
 
-    for (const rawY of lineYs) {
-      const yCenter = Math.round(rawY);
-      if (yCenter < 0 || yCenter >= height) continue;
+    for (const yAt of lineSpecs) {
       for (let x = x0; x <= x1; x++) {
-        // Find contiguous vertical ink run intersecting rawY
+        const rawY = yAt(x);
+        const yCenter = Math.round(rawY);
+        if (yCenter < 0 || yCenter >= height) continue;
         let probeY = -1;
         for (let dy = -maxOffset; dy <= maxOffset; dy++) {
           const yy = yCenter + dy;
@@ -907,9 +976,12 @@ function extractNotesFromStaves(noStaff, width, height, staves, { clef, keySig, 
         durationBeats = stem && stem.hasBeamOrFlag ? 0.5 : 1;
       }
 
-      const rawStep = (staff.bottomLineY - det.cy) / (s / 2);
+      const localBotY = staff.bottomLineYAt ? staff.bottomLineYAt(det.cx) : staff.bottomLineY;
+      const localS = staff.staffSpaceAt ? staff.staffSpaceAt(det.cx) : s;
+      const staffClef = staff.clef || clef;
+      const rawStep = (localBotY - det.cy) / (localS / 2);
       const step = Math.round(rawStep);
-      const midi = staffStepToMidi(step, clef, keySig, accidental);
+      const midi = staffStepToMidi(step, staffClef, keySig, accidental);
       const name = midiToNoteName(midi, preferFlat);
 
       rawDetections.push({
@@ -1040,20 +1112,96 @@ export function analyzeSheetMusicImage(imageData, options = {}) {
     };
   }
 
+  // Detect grand-staff pairs (e.g. piano sheet music: Treble top + Bass bottom)
+  if (staves.length >= 2 && staves.length % 2 === 0) {
+    let isGrand = true;
+    for (let p = 0; p < staves.length; p += 2) {
+      const gap = staves[p + 1].topLineY - staves[p].bottomLineY;
+      const avgS = (staves[p].staffSpace + staves[p + 1].staffSpace) / 2;
+      if (gap < avgS * 2.2 || gap > avgS * 9.5) {
+        isGrand = false;
+        break;
+      }
+    }
+    if (isGrand) {
+      for (let p = 0; p < staves.length; p += 2) {
+        staves[p].clef = 'treble';
+        staves[p + 1].clef = 'bass';
+      }
+    }
+  }
+
   const noStaff = removeStaffLines(binary, width, height, staves);
   let usedRelaxedFallback = false;
   let extracted = extractNotesFromStaves(noStaff, width, height, staves, {
     clef, keySig, timeSig, preferFlat, relaxed: false,
   });
 
-  if (extracted.notes.length < Math.max(2, staves.length * 2)) {
-    const relaxedExtracted = extractNotesFromStaves(noStaff, width, height, staves, {
-      clef, keySig, timeSig, preferFlat, relaxed: true,
-    });
-    if (relaxedExtracted.notes.length >= Math.max(extracted.notes.length + 2, 1)) {
-      usedRelaxedFallback = true;
-      extracted = relaxedExtracted;
+  // Always check morphologically-closed pass (seals white letters C/D/E/F/G/A/B inside beginner piano noteheads)
+  // and merge any NEW stem-verified noteheads that strict mode missed!
+  const closedExtracted = extractNotesFromStaves(noStaff, width, height, staves, {
+    clef, keySig, timeSig, preferFlat, relaxed: true,
+  });
+
+  const mergedDetections = [...extracted.rawDetections];
+  let addedFromClosed = 0;
+  for (const cand of closedExtracted.rawDetections) {
+    // Only merge closed-pass candidates that have a verified stem OR hollow oval ring
+    // (prevents lyrics, fingerings, and dynamic marks like 'f' from becoming fake notes)
+    if (!cand.hasStem && !cand.isHollow) continue;
+    const s = staves[cand.staffIdx].staffSpace;
+    const already = mergedDetections.some(
+      (ex) => ex.staffIdx === cand.staffIdx && Math.hypot(ex.cx - cand.cx, ex.cy - cand.cy) < s * 0.72
+    );
+    if (!already) {
+      mergedDetections.push(cand);
+      addedFromClosed++;
     }
+  }
+
+  if (addedFromClosed > 0) {
+    usedRelaxedFallback = true;
+    mergedDetections.sort((a, b) => {
+      if (a.staffIdx !== b.staffIdx) return a.staffIdx - b.staffIdx;
+      return a.cx - b.cx;
+    });
+    const mergedNotes = [];
+    let currentBeat = 0;
+    let i = 0;
+    while (i < mergedDetections.length) {
+      const first = mergedDetections[i];
+      const s = staves[first.staffIdx].staffSpace;
+      const chordGroup = [first];
+      let j = i + 1;
+      while (
+        j < mergedDetections.length &&
+        mergedDetections[j].staffIdx === first.staffIdx &&
+        Math.abs(mergedDetections[j].cx - first.cx) < s * 0.75
+      ) {
+        chordGroup.push(mergedDetections[j]);
+        j++;
+      }
+      const chordDuration = Math.min(...chordGroup.map((n) => n.durationBeats));
+      chordGroup.sort((a, b) => a.midi - b.midi);
+      for (const item of chordGroup) {
+        mergedNotes.push({
+          id: `omr-${mergedNotes.length}`,
+          midi: item.midi,
+          name: item.name,
+          step: item.step,
+          accidental: item.accidental,
+          startBeat: currentBeat,
+          durationBeats: item.durationBeats,
+          measure: Math.floor(currentBeat / timeSig[0]) + 1,
+          beatInMeasure: (currentBeat % timeSig[0]) + 1,
+          bbox: { x: item.minX, y: item.minY, w: item.w, h: item.h, cx: item.cx, cy: item.cy },
+          staffIdx: item.staffIdx,
+        });
+      }
+      currentBeat += chordDuration;
+      i = j;
+    }
+    extracted = { notes: mergedNotes, rawDetections: mergedDetections };
   }
 
   return {

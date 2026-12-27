@@ -313,8 +313,8 @@ function drawPhotoOverlay() {
     ctx.lineWidth = 1.5;
     for (const line of staff.lines) {
       ctx.beginPath();
-      ctx.moveTo(staff.xStart, line.y);
-      ctx.lineTo(staff.xEnd, line.y);
+      ctx.moveTo(staff.xStart, line.yStart !== undefined ? line.yStart : line.y);
+      ctx.lineTo(staff.xEnd, line.yEnd !== undefined ? line.yEnd : line.y);
       ctx.stroke();
     }
     if (staff.headerEndX) {

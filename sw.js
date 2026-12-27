@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drona-piano-pwa-v4';
+const CACHE_NAME = 'drona-piano-pwa-v5';
 const ASSETS = [
   './',
   './index.html',
