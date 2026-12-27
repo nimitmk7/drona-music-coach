@@ -125,6 +125,17 @@
                 Show detection boxes
               </label>
             </div>
+
+            <div id="omrWarningBanner" class="warn-banner hidden" role="alert">
+              <div>
+                <strong>No notes detected yet:</strong>
+                <span id="omrWarningDetail">Try a closer, straight-on photo of the staff lines, or pick a quick recovery option.</span>
+              </div>
+              <div class="row-wrap">
+                <button id="warnTrySongLinkBtn" class="btn btn-sm btn-ghost">Song Link &rarr; Sheet</button>
+                <button id="warnAddNoteBtn" class="btn btn-sm btn-secondary">+ Add Notes Manually</button>
+              </div>
+            </div>
           </div>
 
           <!-- MODE B: SONG LINK -> GENERATED SHEET MUSIC -->
@@ -282,6 +293,14 @@
 
     <!-- ==================== STEP 2: LISTEN & RECORD AUDIO ==================== -->
     <section id="panelStep2" class="section-stack hidden">
+      <div id="step2NoNotesBanner" class="warn-banner hidden" role="alert">
+        <div>
+          <strong>No sheet music notes loaded yet.</strong>
+          If you record now, Drona will transcribe your playing so you can see every note you played &mdash; or go back to load sheet music first.
+        </div>
+        <button id="step2BackToSheetBtn" class="btn btn-sm btn-secondary">Load Sheet Music</button>
+      </div>
+
       <div class="grid-main cols-7-5">
         <div class="card">
           <div class="row-between">
@@ -389,6 +408,7 @@
           </div>
         </div>
         <div class="row-wrap">
+          <button id="turnRecordingToSheetBtn" class="btn btn-secondary hidden">Turn Recording Into Sheet</button>
           <button id="replayRecordingReportBtn" class="btn btn-ghost">&#9654; Replay Audio</button>
           <button id="retryStep2Btn" class="btn btn-primary">Try Another Take</button>
         </div>

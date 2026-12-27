@@ -43,18 +43,37 @@ export function evaluatePerformance(expectedNotes, playedNotes, options = {}) {
   }[strictness] || { ratio: 0.24, sec: 0.135 };
 
   if (!expectedNotes || expectedNotes.length === 0) {
+    const heard = playedNotes ? [...playedNotes].sort((a, b) => a.startSec - b.startSec || a.midi - b.midi) : [];
+    const spb = 60 / targetTempo;
+    const t0 = heard.length ? heard[0].startSec : 0;
+    const extraNotes = heard.map((play) => {
+      const approxBeat = Math.max(0, (play.startSec - t0) / spb);
+      return {
+        played: play,
+        approxBeat: Number(approxBeat.toFixed(2)),
+        measure: Math.floor(approxBeat / timeSig[0]) + 1,
+      };
+    });
+
     return {
       overallScore: 0,
       grade: '—',
-      verdict: 'No sheet music notes loaded.',
-      verdictStatus: 'fail',
+      verdict: heard.length > 0
+        ? `Heard ${heard.length} piano notes — no sheet music loaded to compare.`
+        : 'No sheet music notes loaded.',
+      verdictStatus: 'partial',
       metrics: { pitchAccuracy: 0, rhythmAccuracy: 0, completeness: 0, estimatedBpm: 0, targetTempo },
-      counts: { totalExpected: 0, correct: 0, timing: 0, wrong: 0, missed: 0, extra: playedNotes ? playedNotes.length : 0 },
+      counts: { totalExpected: 0, correct: 0, timing: 0, wrong: 0, missed: 0, extra: heard.length },
       alignedScore: [],
-      extraNotes: [],
-      feedback: ['Upload or select sheet music first before evaluating audio.'],
-      secPerBeat: 60 / targetTempo,
-      t0: 0,
+      extraNotes,
+      feedback: heard.length > 0
+        ? [
+            `Your recording was analyzed and ${heard.length} piano notes were detected (${heard.slice(0, 12).map((n) => n.name).join(', ')}${heard.length > 12 ? ', ...' : ''}).`,
+            'No reference notes were detected from the uploaded sheet photo. Go back to Step 1 to crop closer, use Song Link → Sheet, or tap "Turn Recording Into Sheet" above.',
+          ]
+        : ['Upload or select sheet music with clear staff lines before evaluating audio.'],
+      secPerBeat: spb,
+      t0,
     };
   }
 

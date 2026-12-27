@@ -360,4 +360,49 @@ console.log('\n=== 4. Testing Song Link Parser & Audio-to-Sheet-Music Transcribe
   console.log(`  [PASS] Audio -> Sheet Transcription ("Minuet in G"): ${trMin.notes.length}/${minuetNotes.length} notes, Key=${trMin.keySig}, Est. BPM=${trMin.tempo}`);
 }
 
+console.log('\n=== 5. Regression Tests: Tilted Photo Deskew & Empty-Score Recovery ===');
+{
+  // Rotate Twinkle Twinkle RGBA image by 3 degrees to simulate a crooked iPhone photo
+  const piece = SAMPLE_PIECES[0];
+  const src = rasterizeSheetMusic(piece, { addPhotoNoise: true });
+  const tilted = new Uint8ClampedArray(src.width * src.height * 4);
+  const rad = (-3 * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const cx = src.width / 2;
+  const cy = src.height / 2;
+  for (let y = 0; y < src.height; y++) {
+    for (let x = 0; x < src.width; x++) {
+      const sx = Math.round((x - cx) * cosA - (y - cy) * sinA + cx);
+      const sy = Math.round((x - cx) * sinA + (y - cy) * cosA + cy);
+      const dstP = (y * src.width + x) * 4;
+      if (sx >= 0 && sx < src.width && sy >= 0 && sy < src.height) {
+        const srcP = (sy * src.width + sx) * 4;
+        tilted[dstP] = src.data[srcP];
+        tilted[dstP + 1] = src.data[srcP + 1];
+        tilted[dstP + 2] = src.data[srcP + 2];
+        tilted[dstP + 3] = 255;
+      } else {
+        tilted[dstP] = 242; tilted[dstP + 1] = 242; tilted[dstP + 2] = 238; tilted[dstP + 3] = 255;
+      }
+    }
+  }
+  const omrTilted = analyzeSheetMusicImage({ width: src.width, height: src.height, data: tilted }, { clef: piece.clef, keySig: piece.keySig, timeSig: piece.timeSig });
+  assert.equal(omrTilted.success, true, `Expected tilted photo OMR to succeed, got error: ${omrTilted.error}`);
+  assert.ok(omrTilted.notes.length >= 10, `Expected >=10 notes on tilted photo, got ${omrTilted.notes.length}`);
+  assert.notEqual(omrTilted.deskewAngleDeg, 0, 'Expected non-zero auto-deskew angle on tilted photo');
+  console.log(`  [PASS] Auto-deskew OMR (3° tilt): detected ${omrTilted.notes.length} notes, deskewAngle=${omrTilted.deskewAngleDeg}°`);
+
+  // Empty score with played notes should preserve extraNotes for recovery
+  const played = [
+    { midi: 60, name: 'C4', startSec: 0.2, endSec: 0.6, durationSec: 0.4, confidence: 0.9 },
+    { midi: 64, name: 'E4', startSec: 0.7, endSec: 1.1, durationSec: 0.4, confidence: 0.9 },
+  ];
+  const emptyEval = evaluatePerformance([], played, { targetTempo: 100, timeSig: [4, 4] });
+  assert.equal(emptyEval.extraNotes.length, 2, 'Expected empty-score eval to preserve played notes');
+  assert.equal(emptyEval.verdictStatus, 'partial');
+  assert.ok(emptyEval.verdict.includes('Heard 2 piano notes'));
+  console.log(`  [PASS] Empty-score recovery: verdict="${emptyEval.verdict}"`);
+}
+
 console.log('\nALL TESTS PASSED!');

@@ -292,7 +292,18 @@ function drawPhotoOverlay() {
   canvas.width = src.width;
   canvas.height = src.height;
   const ctx = canvas.getContext('2d');
-  ctx.drawImage(src, 0, 0);
+  const deskewDeg = state.omrResult && state.omrResult.deskewAngleDeg ? state.omrResult.deskewAngleDeg : 0;
+  if (deskewDeg !== 0) {
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((deskewDeg * Math.PI) / 180);
+    ctx.drawImage(src, -src.width / 2, -src.height / 2);
+    ctx.restore();
+  } else {
+    ctx.drawImage(src, 0, 0);
+  }
 
   if (!document.getElementById('toggleOmrOverlay').checked || !state.omrResult) return;
 
@@ -614,7 +625,11 @@ function switchStep(step) {
     tab.className = s === step ? 'step-tab btn-primary' : 'step-tab btn-ghost';
   });
   if (step === 1) { drawPhotoOverlay(); renderReferenceScore(); }
-  if (step === 2) drawLiveWave(null);
+  if (step === 2) {
+    drawLiveWave(null);
+    const banner = document.getElementById('step2NoNotesBanner');
+    if (banner) banner.classList.toggle('hidden', state.scoreNotes.length > 0);
+  }
   if (step === 3 && state.evaluation) renderEvaluationReport();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -622,6 +637,8 @@ function switchStep(step) {
 function runOmrOnCurrentCanvas() {
   if (!state.sourceImageCanvas) return;
   const statusEl = document.getElementById('omrStatusText');
+  const warnBanner = document.getElementById('omrWarningBanner');
+  const warnDetail = document.getElementById('omrWarningDetail');
   statusEl.textContent = 'Scanning sheet music photo...';
 
   const ctx = state.sourceImageCanvas.getContext('2d');
@@ -632,10 +649,19 @@ function runOmrOnCurrentCanvas() {
 
   if (res.success) {
     state.scoreNotes = res.notes;
-    statusEl.textContent = `Detected ${res.staves.length} staff system${res.staves.length > 1 ? 's' : ''} & ${res.notes.length} notes.`;
+    const notesParts = [`Detected ${res.staves.length} staff system${res.staves.length > 1 ? 's' : ''} & ${res.notes.length} notes`];
+    if (res.deskewAngleDeg) notesParts.push(`auto-straightened ${res.deskewAngleDeg}°`);
+    if (res.usedRelaxedFallback) notesParts.push('relaxed mode — please tap any note to verify');
+    statusEl.textContent = `${notesParts.join(' · ')}.`;
+    if (warnBanner) warnBanner.classList.add('hidden');
   } else {
     state.scoreNotes = [];
-    statusEl.textContent = res.error || 'Could not detect notes from this photo.';
+    const errMsg = res.error || 'Could not detect notes from this photo.';
+    statusEl.textContent = errMsg;
+    if (warnBanner) {
+      warnDetail.textContent = errMsg;
+      warnBanner.classList.remove('hidden');
+    }
   }
 
   document.getElementById('photoEmptyState').classList.add('hidden');
@@ -803,6 +829,10 @@ function renderEvaluationReport() {
   drawPianoRoll();
 
   document.getElementById('coachFeedbackList').innerHTML = ev.feedback.map((line) => `<li>${line}</li>`).join('');
+  const recoverBtn = document.getElementById('turnRecordingToSheetBtn');
+  if (recoverBtn) {
+    recoverBtn.classList.toggle('hidden', !(state.scoreNotes.length === 0 && state.capturedPcm && state.capturedPcm.length > 0));
+  }
   renderBreakdownTable();
 }
 
@@ -1306,6 +1336,19 @@ function init() {
   document.getElementById('modePhotoTab').addEventListener('click', () => switchSourceMode('photo'));
   document.getElementById('modeSongLinkTab').addEventListener('click', () => switchSourceMode('song'));
 
+  document.getElementById('warnTrySongLinkBtn').addEventListener('click', () => switchSourceMode('song'));
+  document.getElementById('warnAddNoteBtn').addEventListener('click', () => {
+    document.getElementById('addNoteBtn').click();
+    document.getElementById('omrWarningBanner').classList.add('hidden');
+  });
+  document.getElementById('step2BackToSheetBtn').addEventListener('click', () => switchStep(1));
+  document.getElementById('turnRecordingToSheetBtn').addEventListener('click', () => {
+    if (!state.capturedPcm || !state.capturedPcm.length) return;
+    switchStep(1);
+    switchSourceMode('song');
+    transcribePCMAndApply(state.capturedPcm, state.capturedSampleRate, 'My Recorded Performance', 'Generated from your recording');
+  });
+
   const setSongStatus = (msg) => {
     document.getElementById('songLinkStatus').textContent = msg;
   };
@@ -1318,6 +1361,10 @@ function init() {
     state.scoreNotes = notes;
     state.selectedNoteIdx = -1;
     state.generatedMeta = { title, subtitle, clef: state.clef, keySig: state.keySig, timeSig: state.timeSig, tempo: state.tempo };
+    const wb = document.getElementById('omrWarningBanner');
+    if (wb) wb.classList.add('hidden');
+    const sb = document.getElementById('step2NoNotesBanner');
+    if (sb) sb.classList.add('hidden');
 
     document.getElementById('clefSelect').value = state.clef;
     document.getElementById('keySigSelect').value = state.keySig;

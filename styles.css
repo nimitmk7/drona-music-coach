@@ -647,3 +647,21 @@ th { color: var(--muted); font-weight: 600; }
   gap: 12px;
   font-size: 0.82rem;
 }
+
+.warn-banner {
+  background: color-mix(in srgb, var(--warning) 12%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: var(--fg);
+}
+
+.warn-banner strong {
+  color: var(--warning);
+}
